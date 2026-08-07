@@ -22,7 +22,7 @@ usfs_folder_names<- function(Region='NULL',Forest_Num='NULL') {
   # shapefile<- rgdal::readOGR(paste0(app_path,"/www/S_USA.Pasture"), "S_USA.Pasture")
   # pasture<- as.data.frame(shapefile)
   
-  ## new version
+  ## new version 
   shapefile <- sf::st_read(paste0(app_path,"/www/S_USA.Pasture"), "S_USA.Pasture")
   pasture <- sf::st_drop_geometry(shapefile)
   

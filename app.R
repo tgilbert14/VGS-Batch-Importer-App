@@ -9,8 +9,9 @@
 ## Setting environment / global / libraries / app setup ----
 options("rgdal_show_exportToProj4_warnings"="none")
 ## set environment path
-setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+#setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
 app_path <<- getwd()
+
 ## global - libraries 
 library(shiny)
 library(shinythemes)

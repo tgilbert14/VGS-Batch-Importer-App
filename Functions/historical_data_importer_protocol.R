@@ -251,13 +251,13 @@ batch_import <<- function(historical_raw_data) {
     
     ## finding meta data ->
     if (ServerKey == "USFS R6-RR") {
-      source("scripts/USFS R6/R6_RR_site_info.R")
+      source("scripts/USFS R6/R6_RR_site_info.R", local = T)
     }
     if (ServerKey == "USFS R4-BT") {
-      source("scripts/USFS R4/R4_BT_site_info.R")
+      source("scripts/USFS R4/R4_BT_site_info.R", local = T)
     }
     if (ServerKey == "NRCS AZ") {
-      source("scripts/NRCS AZ/NRCS_AZ_site_info.R")
+      source("scripts/NRCS AZ/NRCS_AZ_site_info.R", local = T)
     }
     
     ## variable manipulation ---->
@@ -265,6 +265,7 @@ batch_import <<- function(historical_raw_data) {
     elevation<<- elevation[elevation!="pass-value numeric or left blank"]
     slope<<- slope[slope!="pass-value numeric or left blank"]
     aspect<<- aspect[aspect!="pass-value numeric or left blank"]
+    
     
     ## making all values NULL if NA
     if (is.na(aspect) || length(aspect) == 0) {
@@ -311,11 +312,11 @@ batch_import <<- function(historical_raw_data) {
       
       ## inserting freq data
       if (grepl("Belt",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_freq.R")
+        base::source("scripts/USFS R6/R6_RR_freq.R", local = T)
       }
       ## looking for specific LI tab
       if (grepl("LineIntercept",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_lineIntercept.R")
+        base::source("scripts/USFS R6/R6_RR_lineIntercept.R", local = T)
       }
       
     }
@@ -323,13 +324,13 @@ batch_import <<- function(historical_raw_data) {
     ## BTNF key
     if (ServerKey == "USFS R4-BT") {
       ## insert freq and ground cover
-      base::source("scripts/USFS R4/R4_BT.R")
+      base::source("scripts/USFS R4/R4_BT.R", local = T)
     }
     
     ## NRCS AZ
     if (ServerKey == "NRCS AZ") {
       ## not done yet...
-      base::source("scripts/NRCS AZ/NRCS_AZ.R")
+      base::source("scripts/NRCS AZ/NRCS_AZ.R", local = T)
     }
     
     print(paste0("Finished ", active_sheets[x]))
@@ -1293,7 +1294,7 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   ## specific to R6 RR on first page ->
   if (ServerKey == "USFS R6-RR") {
     ## GC insert for RR
-    source("scripts/USFS R6/R6_RR_gc.R")
+    source("scripts/USFS R6/R6_RR_gc.R", local = T)
   }
 }
 ## end of create site function -------------------------------------------------

@@ -241,7 +241,7 @@ batch_import <<- function(historical_raw_data) {
     
     ## finding meta data ->
     if (ServerKey == "Survey") {
-      source("scripts/Surveys/site_info.R")
+      source("scripts/Surveys/site_info.R", local = T)
     }
     # if (ServerKey == "USFS R4-BT") {
     #   source("scripts/USFS R4/R4_BT_site_info.R")
@@ -295,7 +295,7 @@ batch_import <<- function(historical_raw_data) {
     ## RR key - nested freq - check protocols as well
     if (ServerKey == "Survey") {
       #base::source("scripts/USFS R6/R6_RR_freq.R")
-      base::source("scripts/Surveys/inq_surveys.R")
+      base::source("scripts/Surveys/inq_surveys.R", local = T)
     } else {
       stop("Missing ServerKey for Surveys")
     }
@@ -961,7 +961,7 @@ create_site <<- function(SiteID, Notes, ProtocolName, Event_Date, EventNotes = "
   ## specific to R6 RR on first page ->
   if (ServerKey == "USFS R6-RR") {
     ## GC insert for RR
-    source("scripts/USFS R6/R6_RR_gc.R")
+    source("scripts/USFS R6/R6_RR_gc.R", local = T)
   }
 }
 ## end of create site function -------------------------------------------------
