@@ -31,20 +31,25 @@ if (method == "Point Ground Cover") {
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",", nValue, ")"
   )
-  ## Element = Always 1
+  ## Element = the POINT ordinal within (Transect, SampleNumber) — e.g. 1..4
+  ##           per sample for 4-points-per-frame protocols. NOT always 1:
+  ##           stacking every point on Element=1 collides rows and misreads cover.
   ## nValue = Always 1
 }
 if (method == "Point Intercept") {
   ## Point Intercept (Has Global Qualifier and Global Identifier Options)
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, SubElement, FieldSymbol, cParameter, nValue) VALUES (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, SubElement, FieldSymbol, cParameter, cParameter2, nValue) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", SubElement, ",",
-    FieldSymbol, ",", cParameter, ",", nValue, ")"
+    FieldSymbol, ",", cParameter, ",", cParameter2, ",", nValue, ")"
   )
   ## Element = Always 1
   ## SubElement = Order entered on Point Intercept, first (top) entry is 1 (e.g., 1, 2, 3, 4, 5, etc.)
+  ##              with the basal/surface hit LAST in the stack
   ## cParameter = Based on Global Qualifier typed into settings (e.g., ‘Dead’)
+  ##              stored as the FULL string (e.g. 'Surface'), not 1 character
+  ## cParameter2 = Based on Global Identifier typed into settings
   ## nValue = Always 1
 }
 
@@ -53,12 +58,12 @@ if (method == "Point Intercept") {
 if (method == "Density") {
   ## Density (Has Global Qualifier Option)
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, cParameter, nValue) VALUES (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, cParameter, cParameter2, cParameter3, nValue) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",",
-    cParameter, ",", nValue, ")"
+    cParameter, ",", cParameter2, ",", cParameter3, ",", nValue, ")"
   )
-  ## Element = Always 1
+  ## Element = Goes up one for every species row entered, 6-padded (e.g., 000001, 000002, ...)
   ## cParameter = Based on Global Qualifier typed into settings (e.g., ‘yes’)
   ## cParameter2 = Based on Global Qualifier typed into settings (e.g., ‘no’)
   ## cParameter3 = Based on Global Qualifier typed into settings (e.g., ‘maybe’)
@@ -70,7 +75,7 @@ if (method == "Density") {
 if (method == "Frequency (by quadrat)") {
   ## Frequency (by quadrat)
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue) VALUES (Insert into Sample (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",", nValue, ")"
   )
@@ -97,7 +102,7 @@ if (method == "Exclusive Checklist") {
 if (method == "Generic Values") {
   ## Generic Values (Has Global Qualifier Option)
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue. nValue2, nValue3, cValue, cValue2, cValue3) VALUES (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue, nValue2, nValue3, cValue, cValue2, cValue3) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",", nValue, ",",
     nValue2, ",", nValue3, ",", cValue, ",", cValue2, ",", cValue3, ")"
@@ -177,13 +182,15 @@ if (method == "Dimension/Measurement") {
   ## nValue = Numeric entry for measurement
 }
 if (method == "Fetch") {
-  ## Fetch
+  ## Fetch — SPECIES-LESS: no FK_Species/FieldSymbol, and the app hard-requires
+  ## Element='000001' (a per-species incrementing Element makes the import
+  ## invisible to the desktop's Fetch panel).
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue) VALUES (",
-    PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
-    SampleNumber, ",", Element, ",", FieldSymbol, ",", nValue, ")"
+    "Insert into Sample (PK_Sample, FK_Event, Transect, SampleNumber, Element, nValue) VALUES (",
+    PK_Sample, ",", FK_Event, ",", Transect, ",",
+    SampleNumber, ",'000001',", nValue, ")"
   )
-  ## Element = Goes up one for every species entered (e.g., 000001, 000002, 000003, etc.)
+  ## Element = Always '000001' (required by the desktop Fetch panel)
   ## nValue = Numeric entry for fetch distance
 }
 if (method == "Gap Intercept") {
@@ -351,7 +358,7 @@ if (method == "Comparative Yield") {
 if (method == "Double-Sampling") {
   ## Double-Sampling (Climate % Options) -->
   method_data_insert <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue, nValue2, nValue3) VALUES (Insert into Sample (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, nValue, nValue2, nValue3) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",", nValue, ",",
     nValue2, ",", nValue3, ")"
@@ -401,7 +408,7 @@ if (method == "Weight-Unit Sampling") {
   ##
   ## Weight Unit info and Climate Options saved in another entry
   method_data_insert_2 <- paste0(
-    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, cParameter, nValue. nValue2, nValue3, cValue, cValue2, cValue3) VALUES (",
+    "Insert into Sample (PK_Sample, FK_Event, FK_Species, Transect, SampleNumber, Element, FieldSymbol, cParameter, nValue, nValue2, nValue3, cValue, cValue2, cValue3) VALUES (",
     PK_Sample, ",", FK_Event, ",", FK_Species, ",", Transect, ",",
     SampleNumber, ",", Element, ",", FieldSymbol, ",",
     cParameter, ",", nValue, ",", nValue2, ",", nValue3, ",",

@@ -6,6 +6,21 @@ This app is specifically set to connect to a local [VGS](https://vgs.arizona.edu
 
 ------------------------------------------------------------------------
 
+## ***Data Safety (2026 hardening)***
+
+Every import now runs through a safety seam ([Functions/db_safety.R](Functions/db_safety.R)):
+
+-   **Backup first**: a timestamped copy of `VGS50.db` is written to `ProgramData/VGSData/backups` before any write.
+-   **One transaction per import**: any error rolls the database back to exactly its pre-import state — no more partial site/protocol trees, and no more "re-run in a clean database" recovery workflow.
+-   **Correct sync stamping**: every imported row is stamped with a fresh `SyncKey` minted from `SyncTracking.LastTransaction` (the old hardcoded `SyncKey = 33` silently stranded whole imports below the sync watermark — they never uploaded to the portal). Old stranded imports can be repaired with the opt-in tool in [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R).
+-   **Tombstoned deletes**: site merges now write `TombStone` rows so deletions propagate to the server, and every post-import update is scoped to the rows this import created.
+-   **Power Mode = true dry run**: the full import + validation executes, then the whole transaction is rolled back. Nothing is committed; the log and QA/QC workbook capture every error.
+-   **Survey import is gated off** until its answer (`InquiryDatum`) writer exists — it used to insert empty scaffolds.
+
+Smoke tests: `Rscript tests/test-db-safety.R` (14 checks, runs against a throwaway fixture — never the real database).
+
+------------------------------------------------------------------------
+
 ## ***Applications Details***
 
 ![*Main UI View*](assets/mainUI.jpg)

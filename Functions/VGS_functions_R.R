@@ -13,8 +13,9 @@ GUID <<- function(type = "pk", number_of_GUIDS = 1) {
     )
   }
   if (type == "sp") { ## for species
-    ## Other and Ground Cover Lists Supported - Need to add OT or G in front
-    g2 <- toupper(paste0("_$", substr(g, 1, 8), substr(g, 10, 11), "'"))
+    ## Other and Ground Cover Lists Supported - caller must add 'OT' or 'G' in
+    ## front. (Fixed: the old version appended a stray trailing quote.)
+    g2 <- toupper(paste0("_$", substr(g, 1, 8), substr(g, 10, 11)))
   }
   return(g2)
 }
@@ -45,22 +46,23 @@ Hex <<- function(vgs5_guid) {
 ## location refers to selecting values location in reference to label
 ## location -> ('below','above','right','left)
 find_label <<- function(data, search_term, location=c("right","left"), multiple = TRUE, col=2) {
-  location <- tolower(location) ## formatting location selection - lower case
-  
+  location <- tolower(location[1]) ## first choice only — a vector default broke the == checks
+
   col_name <- names(data)[col]
-  
-  d <- data %>% 
-    filter(grepl("Pasture", .data[[col_name]]))
-  
+
+  ## search for the CALLER's term (this used to be hardcoded to "Pasture",
+  ## so every lookup returned the pasture row's neighbor regardless)
+  d <- data %>%
+    filter(grepl(search_term, .data[[col_name]], ignore.case = TRUE))
+
   ## only for 1st column
   if (location == "right") {
-    #found_data <- d[which(d[col] == search_term), col + 1]
     found_data <- d[col+1]
   }
-  
+
   if (location == "left" && col == 1) {
     stop(paste0(search_term, " was found in the first column, there is nothing to the left of it!"))
-  } else if (location != "right") {
+  } else if (location == "left") {
     found_data <- d[col-1]
   }
   

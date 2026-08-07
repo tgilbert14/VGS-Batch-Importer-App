@@ -9,3 +9,10 @@ www/SiteClassNameChecks
 www/databases
 www/sp_lists_USDA
 www/data_*
+# IDE / editor state
+.vs/
+# Office lock files + backups
+~$*
+*.bak
+# generated (render from README.md instead)
+README.html

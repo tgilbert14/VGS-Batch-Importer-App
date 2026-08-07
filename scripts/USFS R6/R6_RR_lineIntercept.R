@@ -27,7 +27,7 @@ EventName = '",eventName,"'")
   checked_PK_Event_nf <- Event_guid_info$`quote(PK_Event)`[1]
   
   ## insert nested LI data
-  insert_data(data = temp_lpi, method = "LI", FK_Event = checked_PK_Event_nf, SyncKey = 33, SyncState = 1)
+  insert_data(data = temp_lpi, method = "LI", FK_Event = checked_PK_Event_nf, SyncKey = import_sync_key(), SyncState = 1)
   
 } else {
   ## this means there is only column names and no labels

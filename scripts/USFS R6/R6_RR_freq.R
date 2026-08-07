@@ -118,29 +118,27 @@ EventName = 'Frequency (by quadrat)'")
     checked_PK_Event_nf <- Event_guid_info$`quote(PK_Event)`[1]
     
     ## insert nested freq data
-    insert_data(data = nest_freq_ready, method = "NF", FK_Event = checked_PK_Event_nf, Transect = belt_num, SyncKey = 33, SyncState = 1)
+    insert_data(data = nest_freq_ready, method = "NF", FK_Event = checked_PK_Event_nf, Transect = belt_num, SyncKey = import_sync_key(), SyncState = 1)
     
-    ## need this if first file uploaded has no gc var to initiate - usually
+    ## need these if first file uploaded has no gc vars to initiate - usually
     ## done in R6_RR_gc if gc present
-    if (!exists("whole_num_check_confirm")) {
-      ## so does not try to insert gc when none exists for 1st file
-      whole_num_check_confirm<- TRUE
-    }
-    
-    ## freq data exists... and gc data is % hits instead of actual hits
-    ## need to insert proportional gc data again for this transect (Belt 1 inserted already)
-    ## added the OR sum is equal to 80 because % entries will be converted to 80 gc hits
-    if ((whole_num_check_confirm == "FALSE" && length(whole_num_check_confirm)!= 0) || sum(as.numeric(temp_gc[,2]))==80) {
-      if (belt_num != 1) {
-        
-        print(paste0(length(hi2)," more ground cover points found - ",site_name))
-        
-        ## insert gc data for other belts when present with updated belt num
-        belt_numbers<- rep(belt_num,80)
-        insert_data(data = hi2, method = "GC", Transect = belt_numbers, 
-                    SampleNumber = SampleNumber_raw, Element = Element_raw, 
-                    FK_Event = checked_PK_Event_gc, SyncKey = 33, SyncState = 1)
-      }
+    if (!exists("gc_is_percent")) gc_is_percent <- FALSE
+    if (!exists("hi2")) hi2 <- character(0)
+
+    ## freq data exists... and gc data was a % sheet (converted to exactly 80
+    ## points, inserted for Belt 1 only in R6_RR_gc.R) — re-insert the same
+    ## proportional points for this belt. Gated on the EXPLICIT sheet flag:
+    ## the old sum==80 heuristic duplicated cover when a real hit tally
+    ## happened to total 80, and stale vars from the previous site could
+    ## insert ITS points here (both fixed).
+    if (isTRUE(gc_is_percent) && length(hi2) > 0 && belt_num != 1) {
+      print(paste0(length(hi2)," more ground cover points found - ",site_name))
+
+      ## insert gc data for other belts when present with updated belt num
+      belt_numbers<- rep(belt_num,80)
+      insert_data(data = hi2, method = "GC", Transect = belt_numbers,
+                  SampleNumber = SampleNumber_raw, Element = Element_raw,
+                  FK_Event = checked_PK_Event_gc, SyncKey = import_sync_key(), SyncState = 1)
     }
   }
   
