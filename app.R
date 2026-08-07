@@ -9,8 +9,9 @@
 ## Setting environment / global / libraries / app setup ----
 options("rgdal_show_exportToProj4_warnings"="none")
 ## set environment path
-setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+#setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
 app_path <<- getwd()
+
 ## global - libraries 
 library(shiny)
 library(shinythemes)
@@ -32,6 +33,12 @@ library(sp)
 
 ## SQL local Connection info from R to local VGS5 (VGS50.db)
 db_loc <<- "C:/ProgramData/VGSData/VGS50.db"
+## Never blind-connect: RSQLite silently CREATES an empty db at this path if
+## the file is missing, and the import would then run against a hollow shell.
+if (!file.exists(db_loc)) {
+  stop("VGS database not found at ", db_loc,
+       " — open VGS 5 Desktop once so it exists, then relaunch this app.")
+}
 mydb <<- dbConnect(RSQLite::SQLite(), dbname = db_loc)
 
 ## this gets updated with a database query
@@ -39,6 +46,11 @@ surveys_supported.log <<- c("")
 
 ## data validation function
 source(paste0(app_path, "/Functions/data_validation.R"), local = T)
+
+## data-safety seam: backup + one-transaction imports + fresh SyncKey stamping.
+## Sourced at TOP LEVEL so import_sync_key() is reachable from every importer
+## frame (the importers define their functions with <<-).
+source(paste0(app_path, "/Functions/db_safety.R"))
 
 ## power mode will push past species insert errors but reference them in output.log
 # power_mode=TRUE
@@ -55,19 +67,22 @@ pasture_info <<- openxlsx::read.xlsx("www/pasture_data.xlsx")
 ## Define UI
 ui <- fluidPage(
   tags$head(
-    tags$script(src = "https://cdn.jsdelivr.net/npm/sweetalert2@11.10.0/dist/sweetalert2.all.min.js"),
-    tags$link(
-      rel = "stylesheet",
-      href = "https://cdn.jsdelivr.net/npm/sweetalert2@11.10.0/dist/sweetalert2.min.css"
-    ),
+    ## vendored locally — the jsdelivr CDN versions broke every offline /
+    ## CDN-blocked field laptop (Swal undefined = silent mode toggles)
+    tags$script(src = "vendor/sweetalert2.all.min.js"),
+    tags$link(rel = "stylesheet", href = "vendor/sweetalert2.min.css"),
+    tags$link(rel = "stylesheet", href = "importer.css"),
     tags$script(src = "confirm.js")
   ),
   br(),
-  
+
   ## general theme
   theme = shinytheme("slate"),
-  titlePanel("Historical Data Importer"),
-  br(),
+  tags$div(class = "importer-hero",
+    tags$h1("⛏️ Historical Data Importer"),
+    tags$div(class = "importer-tagline",
+             "Digging old datasheets into VGS — backed up, transactional, and sync-correct since 2026.")
+  ),
   ## to create new UI when needed (for SURVEYS)
   tags$div(id="newSidebar"),
   ## main sidebar for PROTOCOLS
@@ -108,8 +123,9 @@ ui <- fluidPage(
       
       ## if power mode
       if (power_mode == TRUE) {
-        ## power mode will push through all species errors, will have to go back and
-        ## check log for errors! VGS events will be corrupt if errors occur on insert
+        ## power mode = validation DRY RUN: pushes through species errors to
+        ## collect them all in the log/QAQC report, then the whole transaction
+        ## is rolled back — nothing is committed to the database
         box(
           width = "100%", solidHeader = F, collapsed = T,
           selectInput(
@@ -150,8 +166,13 @@ ui <- fluidPage(
                       label = "Species Check", width = 140),
   ## update syncKey for loctor data after download syncable folders...
   shiny::actionButton(icon = icon("comment-dots"), inputId = "site.update",
-                      label = "Update Site Names", width = 165)
-  
+                      label = "Update Site Names", width = 165),
+
+  tags$div(class = "importer-footer",
+    tags$b("Safety net:"), " every import takes a database backup first and runs in ",
+    "one transaction — an error rolls everything back. ",
+    tags$b("Power Mode"), " = dry run (validates everything, commits nothing).")
+
 ) ## end of UI
 
 
@@ -166,14 +187,13 @@ server <- function(input, output, session) {
     
     # Show a modal when the button is pressed
     shinyalert("App Workflow", "**Run app and select batch import excel files**
-    >Use 'Power Mode' to check for errors<
-    >Update SpeciesReplace.xlsx with corrected species codes<
-    >Fix any other QAQC issues<
-    >Re-run app in normal mode with Species Replace on<
-    >Clean up folder and merge repeated sites<
-    >Download Folder Structure from server and place sites in correct folder<
-    >Run 'vgs_name_update.R' script in the Functions folder to create correct names (syncable only)<
-    >Sync Data as in pieces until all data is uploaded<",immediate = T,
+    >1. Power Mode ON = DRY RUN: validates everything, commits nothing<
+    >2. Fix errors it finds (SpeciesReplace.xlsx + QAQC workbook)<
+    >3. Power Mode OFF: the real import (backed up + transactional -
+    any error rolls the whole thing back, database untouched)<
+    >4. Sites auto-merge into existing ones; deletes are sync-safe<
+    >5. In VGS 5: move sites from the Local folder to their syncable folder<
+    >6. Sync - imported rows now carry a fresh SyncKey and upload correctly<",immediate = T,
                imageUrl = "images/anime.png", size = "m", imageWidth = 300, imageHeight = 200
     )
   })
@@ -273,36 +293,81 @@ server <- function(input, output, session) {
   ## <-- PROTOCOLS -->
   observeEvent(input$create, {
     req(input$Protocol)
-    
-    ## creating log file to track progress
+    ## the blank dropdown choice is the literal string "NULL" (truthy for req)
+    if (identical(input$Protocol, "NULL")) {
+      shinyalert("Select a protocol", "Pick a protocol from the dropdown before importing.",
+                 type = "error", immediate = T)
+      return()
+    }
+
+    ## creating log file to track progress. Always restore the console sink —
+    ## a stuck sink after an error used to swallow the whole session.
     sink("www/r_output.txt")
-    
+    sink_open <- TRUE
+    on.exit(if (sink_open) sink(), add = TRUE)
+
     ## pointing to VGS functions for batch data import
     source(paste0(app_path, "/Functions/VGS_functions_R.R"), local = T)
     source(paste0(app_path, "/Functions/historical_data_importer_protocol.R"), local = T)
-    read_import_data(Protocol = input$Protocol, ServerKey = input$ServerKey, Protocol_2 = input$Protocol_2)
-    
-    ## updating attribute table/form settings when needed
-    shinyalert("Updating...", "attributes to unhide data", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "Attributes Updated for Protocols", type = "success", immediate = T)
-    
-    ## concatenating siteID in front of site notes
-    shinyalert("Updating...", "Concatenating Site Notes and merging sites...", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/notes_update.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "Sites Merged", type = "success", immediate = T)
-    
-    ## pop up for species errors in VGS
-    shinyalert("Creating...", "QAQC workbook for data checks", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/species_qaqc_check.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "QAQC workbook created and opening...", type = "success", immediate = T)
-    
-    ## close connections from local VGS db
-    DBI::dbDisconnect(mydb)
-    closeAllConnections()
+
+    ## Backup first, then ONE transaction for the whole import: any error
+    ## (the importers validate with stop()) rolls the database back to
+    ## exactly its pre-import state instead of committing a partial tree.
+    ## POWER MODE is now a TRUE dry run: the full import + validation executes,
+    ## then the transaction is deliberately rolled back — the old behavior
+    ## left Site/Protocol/Event scaffolds behind while skipping only Samples.
+    dry_run <- isTRUE(power_mode) || identical(power_mode, "TRUE")
+    import_ok <- tryCatch({
+      vgs_backup_db()
+      run_import <- function() {
+        dbWithTransaction(mydb, {
+          vgs_begin_import()
+          read_import_data(Protocol = input$Protocol, ServerKey = input$ServerKey, Protocol_2 = input$Protocol_2)
+          ## updating attribute table/form settings when needed
+          source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
+          ## concatenating siteID in front of site notes + merging duplicate sites
+          source(paste0(app_path, "/Functions/notes_update.R"), local = T)
+          vgs_finish_import()
+          if (dry_run) stop("__POWER_MODE_ROLLBACK__")
+        })
+      }
+      if (dry_run) {
+        tryCatch(run_import(), error = function(e) {
+          if (grepl("__POWER_MODE_ROLLBACK__", conditionMessage(e), fixed = TRUE)) {
+            print("POWER MODE dry run complete — all writes rolled back, database unchanged.")
+          } else {
+            stop(e)
+          }
+        })
+      } else {
+        run_import()
+      }
+      TRUE
+    }, error = function(e) {
+      print(paste0("IMPORT FAILED — database rolled back, nothing was written. Error: ",
+                   conditionMessage(e)))
+      FALSE
+    })
+
+    if (import_ok) {
+      shinyalert("Done!", "Data imported. Attributes updated, sites merged.", type = "success", immediate = T)
+      ## pop up for species errors in VGS (report-only: writes Excel, not the DB)
+      shinyalert("Creating...", "QAQC workbook for data checks", type = "info", immediate = T)
+      tryCatch(source(paste0(app_path, "/Functions/species_qaqc_check.R"), local = T),
+               error = function(e) print(paste0("QAQC workbook failed: ", conditionMessage(e))))
+      Sys.sleep(1)
+      shinyalert("Done!", "QAQC workbook created and opening...", type = "success", immediate = T)
+    }
+
+    ## close the log (keep mydb open — disconnecting here made the app one-shot)
+    sink()
+    sink_open <- FALSE
+
+    if (!import_ok) {
+      shinyalert("Import failed — database unchanged",
+                 "The database was rolled back to its pre-import state. See the log below / www/r_output.txt for the error.",
+                 type = "error", immediate = T)
+    }
     
     d_process <- reactive({
       data_log_output <- read.table("www/r_output.txt",
@@ -327,8 +392,8 @@ server <- function(input, output, session) {
         print("Use 'SpeciesReplace.xlsx' to update species that need to be corrected")
         file.show(paste0(app_path, "/www/SpeciesReplace.xlsx"))
         
-        shinyalert("Finished (In Power Mode)", "No data inserted into events, check log & QA/QC reports for errors", type = "warning", immediate = T)
-        print("Finished (In Power Mode): No data inserted into events, check log & QA/QC reports for errors")
+        shinyalert("Finished (Power Mode dry run)", "Nothing was committed — the whole run was rolled back. Check the log & QA/QC reports for errors, then re-run with Power Mode off.", type = "warning", immediate = T)
+        print("Finished (Power Mode dry run): nothing committed; check log & QA/QC reports, then re-run with Power Mode off")
       }
       
       ## only if not in power mode
@@ -347,37 +412,57 @@ server <- function(input, output, session) {
   ## <-- SURVEYS -->
   observeEvent(input$create_survey, {
     req(input$survey)
-    
-    ## creating log file to track progress
+    if (identical(input$survey, "NULL")) {
+      shinyalert("Select a survey", "Pick a survey from the dropdown before importing.",
+                 type = "error", immediate = T)
+      return()
+    }
+
+    ## creating log file to track progress (sink always restored — see PROTOCOLS)
     sink("www/r_output.txt")
-    
+    sink_open <- TRUE
+    on.exit(if (sink_open) sink(), add = TRUE)
+
     ## pointing to VGS functions for batch data import
     source(paste0(app_path, "/Functions/VGS_functions_R.R"), local = T)
     source(paste0(app_path, "/Functions/historical_data_importer_surveys.R"), local = T)
-    read_import_data(Protocol = input$survey, ServerKey = NULL)
-    
-    ## updating attribute table/form settings when needed
-    shinyalert("Updating...", "attributes to unhide data", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "Attributes Updated for Protocols", type = "success", immediate = T)
-    
-    ## concatenating siteID in front of site notes
-    shinyalert("Updating...", "Concatenating Site Notes and merging sites...", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/notes_update.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "Sites Merged", type = "success", immediate = T)
-    
-    ## pop up for species errors in VGS
-    shinyalert("Creating...", "QAQC workbook for data checks", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/species_qaqc_check.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "QAQC workbook created and opening...", type = "success", immediate = T)
-    
-    ## close connections from local VGS db
-    DBI::dbDisconnect(mydb)
-    closeAllConnections()
-    
+
+    ## Backup + one transaction — any error rolls the whole survey import back.
+    import_ok <- tryCatch({
+      vgs_backup_db()
+      dbWithTransaction(mydb, {
+        vgs_begin_import()
+        read_import_data(Protocol = input$survey, ServerKey = NULL)
+        source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
+        source(paste0(app_path, "/Functions/notes_update.R"), local = T)
+        vgs_finish_import()
+      })
+      TRUE
+    }, error = function(e) {
+      print(paste0("IMPORT FAILED — database rolled back, nothing was written. Error: ",
+                   conditionMessage(e)))
+      FALSE
+    })
+
+    if (import_ok) {
+      shinyalert("Done!", "Survey data imported. Attributes updated, sites merged.", type = "success", immediate = T)
+      shinyalert("Creating...", "QAQC workbook for data checks", type = "info", immediate = T)
+      tryCatch(source(paste0(app_path, "/Functions/species_qaqc_check.R"), local = T),
+               error = function(e) print(paste0("QAQC workbook failed: ", conditionMessage(e))))
+      Sys.sleep(1)
+      shinyalert("Done!", "QAQC workbook created and opening...", type = "success", immediate = T)
+    }
+
+    ## close the log (keep mydb open — disconnecting here made the app one-shot)
+    sink()
+    sink_open <- FALSE
+
+    if (!import_ok) {
+      shinyalert("Import failed — database unchanged",
+                 "The database was rolled back to its pre-import state. See the log below / www/r_output.txt for the error.",
+                 type = "error", immediate = T)
+    }
+
     d_process <- reactive({
       data_log_output <- read.table("www/r_output.txt",
                                     header = T,
@@ -401,8 +486,8 @@ server <- function(input, output, session) {
         print("Use 'SpeciesReplace.xlsx' to update species that need to be corrected")
         file.show(paste0(app_path, "/www/SpeciesReplace.xlsx"))
         
-        shinyalert("Finished (In Power Mode)", "No data inserted into events, check log & QA/QC reports for errors", type = "warning", immediate = T)
-        print("Finished (In Power Mode): No data inserted into events, check log & QA/QC reports for errors")
+        shinyalert("Finished (Power Mode dry run)", "Nothing was committed — the whole run was rolled back. Check the log & QA/QC reports for errors, then re-run with Power Mode off.", type = "warning", immediate = T)
+        print("Finished (Power Mode dry run): nothing committed; check log & QA/QC reports, then re-run with Power Mode off")
       }
       
       ## only if not in power mode
@@ -565,10 +650,12 @@ server <- function(input, output, session) {
     shinyalert("Done!", "Sites Names Updated!", type = "success", immediate = T)
   })
   
-  ## clear variables on stop
+  ## clear variables on stop (%in%, not the recycled != it used to be —
+  ## which kept/removed globals by alphabetical position modulo 3)
   onStop(function() {
-    vars_to_remove <- c(ls()[ls()!=c("nest_freq_ready","power_mode","mydb")]) # all variables except
-    rm(list=vars_to_remove, envir=.GlobalEnv)
+    keep <- c("nest_freq_ready", "power_mode", "mydb", "db_loc")
+    vars_to_remove <- setdiff(ls(envir = .GlobalEnv), keep)
+    rm(list = vars_to_remove, envir = .GlobalEnv)
   })
 
   ## on session end -> make sure connections closed

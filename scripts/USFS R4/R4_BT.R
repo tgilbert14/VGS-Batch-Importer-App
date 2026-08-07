@@ -122,7 +122,7 @@ or PK_SpList = X'8A75470901B59842957B100987C214F7'")
     w <- w + 1
   }
   
-  insert_data(data = temp_lpi, method = "LPI", FK_Event = checked_PK_Event, SyncKey = 33, SyncState = 1)
+  insert_data(data = temp_lpi, method = "LPI", FK_Event = checked_PK_Event, SyncKey = import_sync_key(), SyncState = 1)
 }
 
 ## for Line Intercept tab
@@ -296,7 +296,7 @@ EventName = 'Frequency (by quadrat)'")
     ## sum col is taken away in main function ->
     
     ## insert nested freq data
-    insert_data(data = nest_freq_ready, method = "NF", FK_Event = checked_PK_Event, Transect = belt_num, SyncKey = 33, SyncState = 1)
+    insert_data(data = nest_freq_ready, method = "NF", FK_Event = checked_PK_Event, Transect = belt_num, SyncKey = import_sync_key(), SyncState = 1)
   }
   
   ## GC tally data USFS R4 -----------------------------------------------------
@@ -401,7 +401,7 @@ EventName = 'Frequency (by quadrat)'")
     insert_data(
       data = hi2, method = "GC", SampleNumber = SampleNumber_raw,
       Element = Element_raw, Transect = belt_num_raw,
-      FK_Event = checked_PK_Event, SyncKey = 33, SyncState = 1
+      FK_Event = checked_PK_Event, SyncKey = import_sync_key(), SyncState = 1
     )
   }
 } ## End of nested freq tabs

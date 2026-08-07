@@ -68,28 +68,36 @@ if (percent_used > 0) {
 if (nrow(gc_data) == 0) {
   ## set var for later if no gc data - data frame needed for if statement checks
   temp_gc <- data.frame(0, 0)
+  ## ALSO reset every cross-script variable the freq script consumes — these
+  ## used to stay stale from the PREVIOUS site, which could insert that
+  ## site's 80 GC points into THIS site's GC event (silent contamination).
+  hi2 <- character(0)
+  whole_num_check_confirm <- character(0)
+  SampleNumber_raw <- NULL
+  Element_raw <- NULL
+  gc_is_percent <- FALSE
   print(paste0("No GC data for file ", batch_file))
-  
-  ## update event notes to remark no gc data for this event ->
-  ## first get notes and add to them...
-  get_event_notes <- paste0("Select Notes from Protocol
-               Where PK_Protocol=", checked_PK_Event_gc)
-  temp.e.notes<- dbGetQuery(mydb, get_event_notes)
-  # if has data, update notes, else, just insert
-  if (nrow(temp.e.notes)>0) {
-    ## update notes
-    new.e.notes<- paste0(temp.e.notes," - No Ground Cover data for this event.")
-    ## update insert statement
+
+  ## update PROTOCOL notes to remark no gc data for this event.
+  ## (The old query matched PK_Protocol against the EVENT GUID — zero rows,
+  ## so the annotation was silently never written.)
+  find_protocol_pk <- paste0("Select DISTINCT quote(PK_Protocol) as PK, Protocol.Notes from Protocol
+    INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
+    INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
+    Where Event.PK_Event = ", checked_PK_Event_gc)
+  proto.row <- dbGetQuery(mydb, find_protocol_pk)
+  if (nrow(proto.row) > 0) {
+    old.notes <- proto.row$Notes[1]
+    new.e.notes <- if (!is.na(old.notes) && nzchar(old.notes)) {
+      paste0(old.notes, " - No Ground Cover data for this event.")
+    } else {
+      "No Ground Cover data for this event."
+    }
     update_event_notes <- paste0("Update Protocol
-               Set Notes = '",new.e.notes,"'
-               Where PK_Protocol=", checked_PK_Event_gc)
-  } else {
-    ## create insert statement
-    update_event_notes <- paste0("Update Protocol
-               Set Notes = 'No Ground Cover data for this event.'
-               Where PK_Protocol=", checked_PK_Event_gc)
+               Set Notes = '", gsub("'", "''", new.e.notes), "'
+               Where PK_Protocol=", proto.row$PK[1])
+    dbExecute(mydb, update_event_notes)
   }
-  dbExecute(mydb, update_event_notes)
 }
 
 ## only insert if data present
@@ -109,6 +117,11 @@ if (nrow(gc_data) > 0) {
   ## keep this for freq insert for RR R6!!
   whole_num_check<- unique(as.numeric(temp_gc[,2]) == round(as.numeric(temp_gc[,2]),0))
   whole_num_check_confirm<- unique(grep("FALSE", whole_num_check, value = T))
+  ## EXPLICIT flag for the freq script's per-belt GC re-insert: % sheets get
+  ## exactly 80 converted points (belt 1 only — later belts re-insert in
+  ## R6_RR_freq.R). Inferring this from sum==80 misfired when a real hit
+  ## tally happened to total 80 (duplicated cover); the sheet itself knows.
+  gc_is_percent <- (percent_used > 0)
 
   ## everything in this if is only done if we think the gc is % rather than total count #
   if (percent_used > 0) {
@@ -144,16 +157,26 @@ if (nrow(gc_data) > 0) {
     ## if greater than 1 difference, need to look at file by file for errors
     
     if (sum(rounded_hits) > 80) {
-      max_value<- grep(pattern = max(rounded_hits), x = rounded_hits)
-      rounded_hits[max_value][1] <- rounded_hits[max_value][1]-1
+      ## which.max, not grep — grep treats the max VALUE as a regex, so a max
+      ## of 12 also matched 112/120 and could decrement the wrong category
+      max_value <- which.max(rounded_hits)
+      rounded_hits[max_value] <- rounded_hits[max_value]-1
     }
-    
+
     ## same for 1 value under 80, but add 1 to max
     if (sum(rounded_hits) < 80) {
-      max_value<- grep(pattern = max(rounded_hits), x = rounded_hits)
-      rounded_hits[max_value][1] <- rounded_hits[max_value][1]+1
+      max_value <- which.max(rounded_hits)
+      rounded_hits[max_value] <- rounded_hits[max_value]+1
     }
-    
+
+    ## the +/-1 repair above only fixes rounding drift of exactly 1 point;
+    ## anything still off means the sheet's percentages are wrong — stop
+    ## (the whole import rolls back) instead of silently inserting != 80 points
+    if (sum(rounded_hits) != 80) {
+      stop(paste0("GC % conversion for ", site_name, " yields ", sum(rounded_hits),
+                  " points (expected 80) — fix the sheet percentages for ", file_on))
+    }
+
     ## replace with rounded hit numbers per transect
     temp_gc$...6<- rounded_hits
   }
@@ -239,6 +262,6 @@ if (nrow(gc_data) > 0) {
   ## insert gc data
   insert_data(data = hi2, method = "GC", Transect = belt_numbers, 
               SampleNumber = SampleNumber_raw, Element = Element_raw, 
-              FK_Event = checked_PK_Event_gc, SyncKey = 33, SyncState = 1)
+              FK_Event = checked_PK_Event_gc, SyncKey = import_sync_key(), SyncState = 1)
   }
 }

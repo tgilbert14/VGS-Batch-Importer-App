@@ -9,7 +9,7 @@ if (length(site_name) == 0) {
 }
 
 event_date <<- historical_raw_data[grep("date", historical_raw_data[[1]], ignore.case = TRUE), ][[2]]
-event_date <<- as.Date(as.numeric(event_date), origin = "1899-12-30")
+event_date <<- parse_import_date(event_date) ## serial OR text dates; hard-stop on unparseable (no more literal "NA 00:00:00")
 event_date <<- format(event_date, "%Y-%m-%d")
 event_date <<- paste0(event_date, " 00:00:00")
 ##update site name to have date so unique for now...
@@ -50,8 +50,13 @@ if (length(site_notes_2) == 0 || is.na(site_notes_2)) {
 lat <- historical_raw_data[grep("latitude", historical_raw_data[[1]], ignore.case = TRUE), ][[2]]
 long <- historical_raw_data[grep("longitude", historical_raw_data[[1]], ignore.case = TRUE), ][[2]]
 
+#historical_raw_data <<- historical_raw_data
+#stop()
+#find_label(historical_raw_data, search_term = "Pasture", location = "right", col=2)
+
 ## SiteClass Table -->
-pasture <- find_label(historical_raw_data, search_term = "Pasture", location = "right")
-allotment <- find_label(historical_raw_data, search_term = "Allotment", location = "right")
-forest <- find_label(historical_raw_data, search_term = "Forest", location = "right")
-ranger_district <- find_label(historical_raw_data, search_term = "Ranger District", location = "right")
+pasture <- find_label(historical_raw_data, search_term = "Pasture", location = "right", col=2)
+allotment <- find_label(historical_raw_data, search_term = "Allotment", location = "right", col=2)
+forest <- find_label(historical_raw_data, search_term = "Forest", location = "right", col=2)
+ranger_district <- find_label(historical_raw_data, search_term = "Ranger District", location = "right", col=2)
+

@@ -11,7 +11,26 @@
 ##  function(s) for import data process. Primarily gets raw data and passes it
 ##  on to functions over and over until all data selected is imported...
 read_import_data <<- function(Protocol, ServerKey) {
-  
+
+  ## ------------------------------------------------------------------------
+  ## GATE: the survey ANSWER writer does not exist yet. Without it this path
+  ## used to insert Site/Protocol/EventGroup/Event/Inquiry scaffolds and then
+  ## crash on leftover debug stops — the survey opened fully BLANK in VGS 5,
+  ## and every retry stacked another half-imported scaffold.
+  ## Fail here, BEFORE any write (the app.R transaction would roll back
+  ## anyway, but this gives the honest message up front).
+  ##
+  ## To implement for real (per the VGS methods audit): after the Inquiry
+  ## question rows, insert InquiryDatum answer rows —
+  ##   (PK_InquiryDatum, FK_Inquiry, CharValue / NumValue / NumValue2 /
+  ##    FK_Species per question type, SyncKey, SyncState)
+  ## then remove this gate, the stop() at the top of insert_data below, and
+  ## the stub stop() in scripts/Surveys/inq_surveys.R.
+  ## ------------------------------------------------------------------------
+  stop("Survey import is not implemented yet: the answer (InquiryDatum) writer ",
+       "is missing, so imported surveys would be empty in VGS 5. ",
+       "No data was written.")
+
   ## get species list from database
   vgs_species_list_q <- paste0("SELECT PK_Species from Species where List = 'NRCS'")
   vgs_species_list <<- dbGetQuery(mydb, vgs_species_list_q)
@@ -241,7 +260,7 @@ batch_import <<- function(historical_raw_data) {
     
     ## finding meta data ->
     if (ServerKey == "Survey") {
-      source("scripts/Surveys/site_info.R")
+      source("scripts/Surveys/site_info.R", local = T)
     }
     # if (ServerKey == "USFS R4-BT") {
     #   source("scripts/USFS R4/R4_BT_site_info.R")
@@ -295,7 +314,7 @@ batch_import <<- function(historical_raw_data) {
     ## RR key - nested freq - check protocols as well
     if (ServerKey == "Survey") {
       #base::source("scripts/USFS R6/R6_RR_freq.R")
-      base::source("scripts/Surveys/inq_surveys.R")
+      base::source("scripts/Surveys/inq_surveys.R", local = T)
     } else {
       stop("Missing ServerKey for Surveys")
     }
@@ -312,7 +331,7 @@ batch_import <<- function(historical_raw_data) {
 
 ## [[ 3rd function ]]
 ## CREATE SITE FUNCTION --------------------------------------------------------
-create_site <<- function(SiteID, Notes, ProtocolName, Event_Date, EventNotes = "NULL", DDLat = "NULL", DDLong = "NULL", IsPrimary = 1, Slope = "NULL", Aspect = "NULL", Elevation = "NULL", DateEstablished = "NULL", SyncKey = 33, SyncState = 1, FK_Species_Site = "'SITE_KEY'", FK_Species_SiteStatus = "'SST_ACTIVE'", FK_Species_ElevUnits = "'UNIT_FEET'", FK_Species_Locator = "'LOC_MARKER'", LocatorID = "NULL", L_Description = "NULL", L_Date = "NULL", LocatorElevation = "NULL", L_SyncKey = 33, L_SyncState = 1, DateEnd = "NULL", Bailiwick = "SITELOG", FK_SiteClass = "NULL") {
+create_site <<- function(SiteID, Notes, ProtocolName, Event_Date, EventNotes = "NULL", DDLat = "NULL", DDLong = "NULL", IsPrimary = 1, Slope = "NULL", Aspect = "NULL", Elevation = "NULL", DateEstablished = "NULL", SyncKey = import_sync_key(), SyncState = 1, FK_Species_Site = "'SITE_KEY'", FK_Species_SiteStatus = "'SST_ACTIVE'", FK_Species_ElevUnits = "'UNIT_FEET'", FK_Species_Locator = "'LOC_MARKER'", LocatorID = "NULL", L_Description = "NULL", L_Date = "NULL", LocatorElevation = "NULL", L_SyncKey = import_sync_key(), L_SyncState = 1, DateEnd = "NULL", Bailiwick = "SITELOG", FK_SiteClass = "NULL") {
   ## adding quotes if data present
   if (site_notes != "NULL" || is.na(site_notes) || length(site_notes) == 0) {
     site_notes <- paste0("'", site_notes, "'")
@@ -320,15 +339,15 @@ create_site <<- function(SiteID, Notes, ProtocolName, Event_Date, EventNotes = "
   
   ## extract num from slope/aspect/elevation if has value
   if (Slope != "NULL") {
-    digit.slope <- as.numeric(gsub("[^0-9]", "", Slope))
+    digit.slope <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Slope))) ## keep decimals/sign — the old [^0-9] strip multiplied 3.5 into 35
     Slope <- digit.slope
   }
   if (Aspect != "NULL") {
-    digit.aspect <- as.numeric(gsub("[^0-9]", "", Aspect))
+    digit.aspect <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Aspect)))
     Aspect <- digit.aspect
   }
   if (Elevation != "NULL") {
-    digit.elevation <- as.numeric(gsub("[^0-9]", "", Elevation))
+    digit.elevation <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Elevation)))
     Elevation <- digit.elevation
   }
   
@@ -961,7 +980,7 @@ create_site <<- function(SiteID, Notes, ProtocolName, Event_Date, EventNotes = "
   ## specific to R6 RR on first page ->
   if (ServerKey == "USFS R6-RR") {
     ## GC insert for RR
-    source("scripts/USFS R6/R6_RR_gc.R")
+    source("scripts/USFS R6/R6_RR_gc.R", local = T)
   }
 }
 ## end of create site function -------------------------------------------------
@@ -1680,12 +1699,11 @@ EventName = '",eventName,"'")
 
 
 ## insert statement to create folder schema for site and place site in folder
-create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteClass = "NULL", FK_Species_SiteClass = "NULL", ClassID = "NULL", Description = "NULL", SyncKey = 33, SyncState = 1) {
+create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteClass = "NULL", FK_Species_SiteClass = "NULL", ClassID = "NULL", Description = "NULL", SyncKey = import_sync_key(), SyncState = 1) {
   PK_SiteClass <- GUID()
   
   insert_siteClass <- paste0("INSERT INTO siteClass
            (PK_SiteClass,
-           PK_SiteClass,
            FK_Species_SiteClass,
            CK_ParentClass,
            ClassID,
@@ -1694,7 +1712,7 @@ create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteCla
            SyncKey,
            SyncState)
      VALUES
-           (", PK_SiteClass, ",", PK_SiteClass, ",", FK_Species_SiteClass, ",", CK_ParentClass, ",", ClassID, ",", ClassName, ",", Description, ",", SyncKey, ",", SyncState, ")")
+           (", PK_SiteClass, ",", FK_Species_SiteClass, ",", CK_ParentClass, ",", ClassID, ",", ClassName, ",", Description, ",", SyncKey, ",", SyncState, ")")
   
   ## insert siteClass
   dbExecute(mydb, insert_siteClass)
@@ -1719,7 +1737,7 @@ create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteCla
 
 
 ## update schema only
-update_schema <- function(SitePK, PK_SiteClass, SyncKey = 33, SyncState = 1) {
+update_schema <- function(SitePK, PK_SiteClass, SyncKey = import_sync_key(), SyncState = 1) {
   ## then insert siteClassLinks
   if (SitePK != "NULL") {
     PK_SiteClassLink <- GUID()

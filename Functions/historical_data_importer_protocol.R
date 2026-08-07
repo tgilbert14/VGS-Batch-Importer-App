@@ -19,7 +19,16 @@ read_import_data <<- function(Protocol, ServerKey, Protocol_2 = "NULL") {
   vgs_species_list_q <- "SELECT PK_Species from Species where List = ?list"
   q <- sqlInterpolate(mydb, vgs_species_list_q, list = "NRCS")
   vgs_species_list <<- dbGetQuery(mydb, q)
-  
+
+  ## ground-cover category list too: GC pseudo-codes (G_LITT, G_$..., WATER)
+  ## live on their own list and must be validated there — the old code
+  ## discriminated by nchar(Species)==13, which false-stopped real GC codes
+  ## of other lengths and never validated the hardcoded GC mappings at all
+  vgs_species_list_gc <<- dbGetQuery(mydb,
+    sqlInterpolate(mydb, vgs_species_list_q, list = "GC"))
+  vgs_species_list_all <<- unique(c(vgs_species_list$PK_Species,
+                                    vgs_species_list_gc$PK_Species))
+
   ## get full species list from database
   vgs_species_list_q2 <- paste0("SELECT PK_Species, SpeciesName, CommonName from Species where List = 'NRCS'")
   vgs_species_list_more <<- dbGetQuery(mydb, vgs_species_list_q2)
@@ -119,19 +128,23 @@ read_import_data <<- function(Protocol, ServerKey, Protocol_2 = "NULL") {
       active_sheets <- reorder_sheets
     }
     
-    # Loop through each sheet and read the data into a data frame
+    # Loop through each sheet and read the data into a data frame.
+    # RESET the list per file: it used to persist across batch files while
+    # being consumed by POSITION below — a workbook with a different sheet
+    # set silently imported the PREVIOUS file's data.
+    historical_data <- list()
     for (sheet_name in active_sheets) {
       suppressMessages(historical_data[[sheet_name]] <- read_excel(data_file[batch_file], sheet = sheet_name, col_names = F, trim_ws = T))
       print(paste0("Saving ", sheet_name))
     }
-    
+
     active_sheets <<- active_sheets
     ## go through each sheet 'x'
     x <<- 1
-    
+
     while (x < (length(active_sheets) + 1)) {
-      ## get all info from each excel sheet -> Reading one sheet at a time
-      data_import <<- historical_data[[x]]
+      ## get all info from each excel sheet -> by NAME, never by position
+      data_import <<- historical_data[[active_sheets[x]]]
       
       ## messages for testing
       print(paste("Length of this data tabs =",length(active_sheets)))
@@ -251,13 +264,13 @@ batch_import <<- function(historical_raw_data) {
     
     ## finding meta data ->
     if (ServerKey == "USFS R6-RR") {
-      source("scripts/USFS R6/R6_RR_site_info.R")
+      source("scripts/USFS R6/R6_RR_site_info.R", local = T)
     }
     if (ServerKey == "USFS R4-BT") {
-      source("scripts/USFS R4/R4_BT_site_info.R")
+      source("scripts/USFS R4/R4_BT_site_info.R", local = T)
     }
     if (ServerKey == "NRCS AZ") {
-      source("scripts/NRCS AZ/NRCS_AZ_site_info.R")
+      source("scripts/NRCS AZ/NRCS_AZ_site_info.R", local = T)
     }
     
     ## variable manipulation ---->
@@ -265,6 +278,7 @@ batch_import <<- function(historical_raw_data) {
     elevation<<- elevation[elevation!="pass-value numeric or left blank"]
     slope<<- slope[slope!="pass-value numeric or left blank"]
     aspect<<- aspect[aspect!="pass-value numeric or left blank"]
+    
     
     ## making all values NULL if NA
     if (is.na(aspect) || length(aspect) == 0) {
@@ -311,11 +325,11 @@ batch_import <<- function(historical_raw_data) {
       
       ## inserting freq data
       if (grepl("Belt",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_freq.R")
+        base::source("scripts/USFS R6/R6_RR_freq.R", local = T)
       }
       ## looking for specific LI tab
       if (grepl("LineIntercept",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_lineIntercept.R")
+        base::source("scripts/USFS R6/R6_RR_lineIntercept.R", local = T)
       }
       
     }
@@ -323,13 +337,13 @@ batch_import <<- function(historical_raw_data) {
     ## BTNF key
     if (ServerKey == "USFS R4-BT") {
       ## insert freq and ground cover
-      base::source("scripts/USFS R4/R4_BT.R")
+      base::source("scripts/USFS R4/R4_BT.R", local = T)
     }
     
     ## NRCS AZ
     if (ServerKey == "NRCS AZ") {
       ## not done yet...
-      base::source("scripts/NRCS AZ/NRCS_AZ.R")
+      base::source("scripts/NRCS AZ/NRCS_AZ.R", local = T)
     }
     
     print(paste0("Finished ", active_sheets[x]))
@@ -344,7 +358,7 @@ batch_import <<- function(historical_raw_data) {
 
 ## [[ 3rd function ]]
 ## CREATE SITE FUNCTION --------------------------------------------------------
-create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date, EventNotes = "NULL", DDLat = "NULL", DDLong = "NULL", IsPrimary = 1, Slope = "NULL", Aspect = "NULL", Elevation = "NULL", DateEstablished = "NULL", SyncKey = 33, SyncState = 1, FK_Species_Site = "'SITE_KEY'", FK_Species_SiteStatus = "'SST_ACTIVE'", FK_Species_ElevUnits = "'UNIT_FEET'", FK_Species_Locator = "'LOC_MARKER'", LocatorID = "NULL", L_Description = "NULL", L_Date = "NULL", LocatorElevation = "NULL", L_SyncKey = 33, L_SyncState = 1, DateEnd = "NULL", Bailiwick = "NULL", FK_SiteClass = "NULL") {
+create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date, EventNotes = "NULL", DDLat = "NULL", DDLong = "NULL", IsPrimary = 1, Slope = "NULL", Aspect = "NULL", Elevation = "NULL", DateEstablished = "NULL", SyncKey = import_sync_key(), SyncState = 1, FK_Species_Site = "'SITE_KEY'", FK_Species_SiteStatus = "'SST_ACTIVE'", FK_Species_ElevUnits = "'UNIT_FEET'", FK_Species_Locator = "'LOC_MARKER'", LocatorID = "NULL", L_Description = "NULL", L_Date = "NULL", LocatorElevation = "NULL", L_SyncKey = import_sync_key(), L_SyncState = 1, DateEnd = "NULL", Bailiwick = "NULL", FK_SiteClass = "NULL") {
   ## adding quotes if data present
   if (site_notes != "NULL" || is.na(site_notes) || length(site_notes) == 0) {
     site_notes <- paste0("'", site_notes, "'")
@@ -352,15 +366,15 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   
   ## extract num from slope/aspect/elevation if has value
   if (Slope != "NULL") {
-    digit.slope <- as.numeric(gsub("[^0-9]", "", Slope))
+    digit.slope <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Slope))) ## keep decimals/sign — the old [^0-9] strip multiplied 3.5 into 35
     Slope <- digit.slope
   }
   if (Aspect != "NULL") {
-    digit.aspect <- as.numeric(gsub("[^0-9]", "", Aspect))
+    digit.aspect <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Aspect)))
     Aspect <- digit.aspect
   }
   if (Elevation != "NULL") {
-    digit.elevation <- as.numeric(gsub("[^0-9]", "", Elevation))
+    digit.elevation <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", Elevation)))
     Elevation <- digit.elevation
   }
   
@@ -856,10 +870,10 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
     
     ## GUIDS in attributes are the wrong format ->
     # PK_Protocol=paste0("X'1c988e6a3dea4741b8065235a92b00b0'")
-    if (i %in% c(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25)) { ## if i is odd inset data
-      
+    if (i %% 2 == 1) { ## if i is odd insert data (the old hardcoded 1..25 list silently truncated protocols at 13 event groups)
+
       PK_EventGroup_GUIDS[i] <- GUID()
-      
+
       insert_eventGroup <- paste0("INSERT INTO EventGroup
            (PK_EventGroup
            ,FK_Type_EventGroup
@@ -942,12 +956,16 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
     i <- i + 2
   }
   
-  ## matching unique PK_Groups with ParentFormID in attributes to connect correctly
-  PK_EG <- unique(unlist(PK_EventGroup_GUIDS))
-  Parent_Guid <- unique(unlist(all_ParentformIDs))
-  ## saving as data frame
-  eventGroup_match <- bind_cols(as.data.frame(PK_EG), as.data.frame(Parent_Guid))
-  
+  ## KEYED map FormID -> PK_EventGroup, built from the GROUP loop itself.
+  ## (The old positional bind_cols of two unique() lists attached events to
+  ## the wrong EventGroup whenever the template ordered events differently
+  ## than groups, and crashed outright on unequal counts.)
+  eg_idx <- which(!sapply(PK_EventGroup_GUIDS, is.null))
+  eventGroup_match <- data.frame(
+    PK_EG = unlist(PK_EventGroup_GUIDS[eg_idx]),
+    Parent_Guid = unlist(all_formIDs[eg_idx]),
+    stringsAsFactors = FALSE)
+
   ## after inserting site -> query .db
   ## retrieve PK value ---
   site_check <- paste0("Select quote(PK_site) from site
@@ -955,17 +973,22 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   site_pk_check <- dbGetQuery(mydb, site_check)
   site_pk_check <- tolower(site_pk_check)
   substr(site_pk_check, 2, 2) <- toupper(substr(site_pk_check, 2, 2))
-  
-  
+
+
   i <- 1
   while (i < length(all_ParentformIDs) + 1) {
-    if (i %in% c(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25)) { ## if i is odd inset data
-      
+    if (i %% 2 == 1) { ## if i is odd insert data (no more hardcoded 1..25 cap)
+
       PK_Event <- GUID()
-      
+
       ## Look in attributes to see what Form is above the event to get correct PK_EventGroup GUID
-      ## ParentFormID tells which EventGroup they belong in
-      find_position <- grep(all_ParentformIDs[i], eventGroup_match$Parent_Guid)
+      ## ParentFormID tells which EventGroup they belong in (exact match, not grep)
+      find_position <- which(eventGroup_match$Parent_Guid == all_ParentformIDs[[i]])
+      if (length(find_position) != 1) {
+        stop(paste0("Event ", i, " (", all_EventNames[[i]], ") matched ",
+                    length(find_position), " EventGroups by ParentFormID — ",
+                    "template attributes are inconsistent; import rolled back."))
+      }
       FK_EventGroup <- eventGroup_match$PK_EG[find_position]
       
       ## query for protocol correct guid - PK_EventGroup
@@ -1142,8 +1165,8 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
       
       ## GUIDS in attributes are the wrong format ->
       # PK_Protocol=paste0("X'1c988e6a3dea4741b8065235a92b00b0'")
-      if (i %in% c(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25)) { ## if i is odd inset data
-        
+      if (i %% 2 == 1) { ## if i is odd insert data (no more hardcoded 1..25 cap)
+
         PK_EventGroup_GUIDS[i] <- GUID()
         
         insert_eventGroup <- paste0("INSERT INTO EventGroup
@@ -1220,12 +1243,14 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
       i <- i + 2
     }
     
-    ## matching unique PK_Groups with ParentFormID in attributes to connect correctly
-    PK_EG <- unique(unlist(PK_EventGroup_GUIDS))
-    Parent_Guid <- unique(unlist(all_ParentformIDs))
-    ## saving as data frame
-    eventGroup_match <- bind_cols(as.data.frame(PK_EG), as.data.frame(Parent_Guid))
-    
+    ## KEYED map FormID -> PK_EventGroup from the group loop (see protocol 1:
+    ## the positional bind_cols pairing mis-attached events on reordering)
+    eg_idx <- which(!sapply(PK_EventGroup_GUIDS, is.null))
+    eventGroup_match <- data.frame(
+      PK_EG = unlist(PK_EventGroup_GUIDS[eg_idx]),
+      Parent_Guid = unlist(all_formIDs[eg_idx]),
+      stringsAsFactors = FALSE)
+
     ## after inserting site -> query .db
     ## retrieve PK value ---
     site_check <- paste0("Select quote(PK_site) from site
@@ -1233,16 +1258,21 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
     site_pk_check <- dbGetQuery(mydb, site_check)
     site_pk_check <- tolower(site_pk_check)
     substr(site_pk_check, 2, 2) <- toupper(substr(site_pk_check, 2, 2))
-    
+
     i <- 1
     while (i < length(all_ParentformIDs) + 1) {
-      if (i %in% c(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25)) { ## if i is odd inset data
-        
+      if (i %% 2 == 1) { ## if i is odd insert data (no more hardcoded 1..25 cap)
+
         PK_Event <- GUID()
-        
+
         ## Look in attributes to see what Form is above the event to get correct PK_EventGroup GUID
-        ## ParentFormID tells which EventGroup they belong in
-        find_position <- grep(all_ParentformIDs[i], eventGroup_match$Parent_Guid)
+        ## ParentFormID tells which EventGroup they belong in (exact match)
+        find_position <- which(eventGroup_match$Parent_Guid == all_ParentformIDs[[i]])
+        if (length(find_position) != 1) {
+          stop(paste0("Event ", i, " matched ", length(find_position),
+                      " EventGroups by ParentFormID — template attributes are ",
+                      "inconsistent; import rolled back."))
+        }
         FK_EventGroup <- eventGroup_match$PK_EG[find_position]
         
         ## query for protocol correct guid - PK_EventGroup
@@ -1293,7 +1323,7 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   ## specific to R6 RR on first page ->
   if (ServerKey == "USFS R6-RR") {
     ## GC insert for RR
-    source("scripts/USFS R6/R6_RR_gc.R")
+    source("scripts/USFS R6/R6_RR_gc.R", local = T)
   }
 }
 ## end of create site function -------------------------------------------------
@@ -1444,8 +1474,17 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
         PK_Sample <- GUID()
         
         ## trim white space for numbers
-        Element <- as.numeric(str_trim(sample_data[d, s]))
-        
+        Element <- suppressWarnings(as.numeric(str_trim(sample_data[d, s])))
+
+        ## validate BEFORE building SQL: a non-numeric mark (e.g. 'x') used to
+        ## pass the raw-cell NA check, become Element=NA, and kill the insert
+        ## mid-belt; and NF frames are only ever 0-4.
+        if (!is.na(sample_data[d, s]) && (is.na(Element) || !Element %in% 0:4)) {
+          stop(paste0("Bad Nested Frequency cell '", sample_data[d, s],
+                      "' (species ", toupper(data[d, ][[1]]), ", sample ", s,
+                      ") — must be 0-4. Import rolled back."))
+        }
+
         insert_sample <- paste0("INSERT INTO Sample
            (PK_Sample
            ,FK_Event
@@ -1598,11 +1637,29 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
   ## If Ground Cover - reset values for insert for that specific method
   if (method == "GC") {
     # data<- hi2
-    
-    ## pulling list of GC species, e.g., ('G_ROCK3','G_$QH0J18RPQ5', etc.)
-    
-    ## randomize ground cover list
-    gc_random <- sample(hi2)
+
+    ## validate the mapped GC categories against the DB's GC species list —
+    ## FK enforcement is off, so an unmapped/unseeded code (e.g. a target DB
+    ## without this org's custom G_$ codes) would insert fine and display as
+    ## a BLANK category in VGS 5, silently dropping out of cover math
+    gc_codes <- unique(as.character(data))
+    gc_missing <- gc_codes[!(toupper(gc_codes) %in% toupper(vgs_species_list_all))]
+    if (length(gc_missing) > 0) {
+      print(paste0("GC categories not in this VGS db: ", paste(gc_missing, collapse = ", "),
+                   " - ", site_name))
+      if (power_mode == FALSE) {
+        shinyalert("GC category not in VGS!", paste0(
+          "Not in this database's GC species list: ", paste(gc_missing, collapse = ", ")),
+          type = "error", immediate = T)
+        Sys.sleep(10)
+        stop(paste0("GC categories missing from target db: ", paste(gc_missing, collapse = ", ")))
+      }
+    }
+
+    ## randomize ground cover list — from the ARGUMENT (not the global hi2),
+    ## seeded on the event so tally-synthesized point order is reproducible
+    set.seed(sum(utf8ToInt(as.character(FK_Event))))
+    gc_random <- sample(data)
     
     d <- 1
     while (d < length(data) + 1) {
@@ -1716,25 +1773,25 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
     ## End of qaqc species replace file
     
     ## filter to not check for gc - species only (GC are char 13)
-    sp_check <- data %>%
-      filter(nchar(Species) != 13)
-    
-    sp_check_sp <- unique(sp_check$Species)
-    
+    ## validate EVERY code against the union of the NRCS + GC lists —
+    ## membership decides which list a code belongs to, never its length
+    ## (the old nchar!=13 filter skipped 13-char GC pseudo-codes entirely and
+    ## false-stopped legitimate GC codes like G_LITT or WATER)
+    sp_check_sp <- unique(data$Species)
+
     sp_num <- 1
     while (sp_num < length(sp_check_sp) + 1) {
-      
-      if (length(grep(paste0("^", toupper(sp_check_sp[sp_num]), "$"), vgs_species_list$PK_Species, value = T)) == 0) {
+
+      sp_missing <- !(toupper(sp_check_sp[sp_num]) %in% toupper(vgs_species_list_all))
+      if (sp_missing) {
         ## message for sp_check log for species in VGS check
         print(paste0("Species: ", toupper(sp_check_sp[sp_num]), " not in VGS db for LPI - ", file_on))
       }
-      
+
       ## stop app if not in Power Mode
       if (power_mode == FALSE) {
-        ## alerts for app stoppages --------------------------------------------
-        ## Species code not in VGS .db species list = stop()
-        if (length(grep(paste0("^", toupper(sp_check_sp[sp_num]), "$"), vgs_species_list$PK_Species, value = T)) == 0) {
-          
+        ## Species code not in VGS .db species/GC lists = stop()
+        if (sp_missing) {
           ## alert for species
           shinyalert("Species Not in VGS!", paste0(
             "Species: ", toupper(sp_check_sp[sp_num]),
@@ -1909,16 +1966,22 @@ EventName = '",eventName,"'")
       ## each col / sample insert
       PK_Sample <- GUID()
   
-      ## element is incremental, so using 'd' in loop but adding leading zeros
-      ## only supports 3 digits of entries
-      if (nchar(d)==1) {
-        li.element <- paste0("00000",d)
-      } else if (nchar(d)==2) {
-        li.element <- paste0("0000",d)
-      } else if (nchar(d)==3) {
-        li.element <- paste0("000",d)
+      ## element is incremental, 6-digit zero-padded (sprintf handles any
+      ## count — the old if/else chain stopped at 999 and silently reused
+      ## the previous element for row 1000+, duplicating ordinals)
+      li.element <- sprintf("%06d", d)
+
+      ## nValue3 is the span LENGTH and the contract says it is COMPUTED
+      ## (|Stop - Start|), never read from the sheet: many LI datasheets'
+      ## "Gap" column means gap-to-NEXT-plant, which displays as a wrong
+      ## Length in the VGS 5 LINT panel with no error.
+      li.len <- abs(round(as.numeric(data$Stop[d]) - as.numeric(data$Start[d]), 2))
+      sheet.gap <- suppressWarnings(round(as.numeric(data$Gap[d]), 2))
+      if (!is.na(sheet.gap) && !isTRUE(all.equal(sheet.gap, li.len))) {
+        print(paste0("Note: sheet Gap (", sheet.gap, ") != Stop-Start length (",
+                     li.len, ") for row ", d, " — using the computed length."))
       }
-      
+
       insert_sample <- paste0("INSERT INTO Sample
            (PK_Sample
            ,FK_Event
@@ -1942,7 +2005,7 @@ EventName = '",eventName,"'")
            ,SyncKey
            ,SyncState)
      VALUES
-           (", PK_Sample, ",", FK_Event, ",'", toupper(data$Code[d]), "',", trimws(data$Belt[d]), ",1,'", li.element, "',NULL,'", toupper(data$Code[d]), "',", trimws(data$Qualifier[d]), ",", FieldQualifier, "," ,cParameter, ",", cParameter2, "," ,cParameter3, "," ,trimws(round(as.numeric(data$Start[d]),2)), "," ,trimws(round(as.numeric(data$Stop[d]),2)), "," ,trimws(round(as.numeric(data$Gap[d]),2)), "," ,cValue, "," ,cValue2, "," ,cValue3, "," ,SyncKey, "," ,SyncState, ")")
+           (", PK_Sample, ",", FK_Event, ",'", toupper(data$Code[d]), "',", trimws(data$Belt[d]), ",1,'", li.element, "',NULL,'", toupper(data$Code[d]), "',", trimws(data$Qualifier[d]), ",", FieldQualifier, "," ,cParameter, ",", cParameter2, "," ,cParameter3, "," ,trimws(round(as.numeric(data$Start[d]),2)), "," ,trimws(round(as.numeric(data$Stop[d]),2)), "," ,li.len, "," ,cValue, "," ,cValue2, "," ,cValue3, "," ,SyncKey, "," ,SyncState, ")")
 
       ## only insert if not in power mode
       if (power_mode == "FALSE") {
@@ -2008,12 +2071,11 @@ EventName = '",eventName,"'")
 
 
 ## insert statement to create folder schema for site and place site in folder
-create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteClass = "NULL", FK_Species_SiteClass = "NULL", ClassID = "NULL", Description = "NULL", SyncKey = 33, SyncState = 1) {
+create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteClass = "NULL", FK_Species_SiteClass = "NULL", ClassID = "NULL", Description = "NULL", SyncKey = import_sync_key(), SyncState = 1) {
   PK_SiteClass <- GUID()
   
   insert_siteClass <- paste0("INSERT INTO siteClass
            (PK_SiteClass,
-           PK_SiteClass,
            FK_Species_SiteClass,
            CK_ParentClass,
            ClassID,
@@ -2022,7 +2084,7 @@ create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteCla
            SyncKey,
            SyncState)
      VALUES
-           (", PK_SiteClass, ",", PK_SiteClass, ",", FK_Species_SiteClass, ",", CK_ParentClass, ",", ClassID, ",", ClassName, ",", Description, ",", SyncKey, ",", SyncState, ")")
+           (", PK_SiteClass, ",", FK_Species_SiteClass, ",", CK_ParentClass, ",", ClassID, ",", ClassName, ",", Description, ",", SyncKey, ",", SyncState, ")")
   
   ## insert siteClass
   dbExecute(mydb, insert_siteClass)
@@ -2047,7 +2109,7 @@ create_schema <- function(ClassName, CK_ParentClass = "NULL", SitePK, PK_SiteCla
 
 
 ## update schema only
-update_schema <- function(SitePK, PK_SiteClass, SyncKey = 33, SyncState = 1) {
+update_schema <- function(SitePK, PK_SiteClass, SyncKey = import_sync_key(), SyncState = 1) {
   ## then insert siteClassLinks
   if (SitePK != "NULL") {
     PK_SiteClassLink <- GUID()

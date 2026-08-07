@@ -6,6 +6,34 @@ This app is specifically set to connect to a local [VGS](https://vgs.arizona.edu
 
 ------------------------------------------------------------------------
 
+## ***⚠️ BIG CHANGE — 2026-08-07 hardening (read this if an import misbehaves)***
+
+The import engine's sync bookkeeping changed fundamentally. If an import suddenly behaves differently than you remember, this is why — and here is the escape hatch:
+
+-   **What changed**: imports used to stamp a hardcoded `SyncKey = 33` (which silently stranded them below the sync watermark — they *never uploaded to the portal*). Now every run mints a fresh key from `SyncTracking`, runs in one transaction, and takes a file backup first. Power Mode no longer writes anything (true dry run). The post-import site merge is scoped to the run's own sites and tombstones its deletes.
+-   **If something looks wrong**: the pre-import database backup is at `C:/ProgramData/VGSData/backups/VGS50_preimport_<timestamp>.db` — copy it back over `VGS50.db` (with VGS 5 closed) to undo an import completely.
+-   **To run the OLD app behavior**: `git checkout pre-hardening` (a tag preserving the pre-hardening code, including its bugs). The hardening landed in commit `7b2538b`; `git revert` individual pieces from there if a targeted fix is needed.
+-   **Old stranded imports** (done before this fix, stuck at SyncKey 33): repair with [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R) — set `repair_stranded_imports <- TRUE` and source it.
+
+------------------------------------------------------------------------
+
+## ***Data Safety (2026 hardening)***
+
+Every import now runs through a safety seam ([Functions/db_safety.R](Functions/db_safety.R)):
+
+-   **Backup first**: a timestamped copy of `VGS50.db` is written to `ProgramData/VGSData/backups` before any write.
+-   **One transaction per import**: any error rolls the database back to exactly its pre-import state — no more partial site/protocol trees, and no more "re-run in a clean database" recovery workflow.
+-   **Correct sync stamping**: every imported row is stamped with a fresh `SyncKey` minted from `SyncTracking.LastTransaction` (the old hardcoded `SyncKey = 33` silently stranded whole imports below the sync watermark — they never uploaded to the portal). Old stranded imports can be repaired with the opt-in tool in [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R).
+-   **Tombstoned deletes**: site merges now write `TombStone` rows so deletions propagate to the server, and every post-import update is scoped to the rows this import created.
+-   **Power Mode = true dry run**: the full import + validation executes, then the whole transaction is rolled back. Nothing is committed; the log and QA/QC workbook capture every error.
+-   **Survey import is gated off** until its answer (`InquiryDatum`) writer exists — it used to insert empty scaffolds.
+
+Smoke tests: `Rscript tests/test-db-safety.R` (14 checks, runs against a throwaway fixture — never the real database).
+
+The UI also got a field-archaeology refresh (topo-lined hero, notebook sidebar, terminal-style import log, and a safety-net footer) — fully offline-safe: sweetalert2 is vendored in `www/vendor/` instead of loading from a CDN, which used to silently break every mode toggle on offline/CDN-blocked field laptops. The shrimp button remains, and now wiggles.
+
+------------------------------------------------------------------------
+
 ## ***Applications Details***
 
 ![*Main UI View*](assets/mainUI.jpg)

@@ -9,7 +9,7 @@ if (length(site_name) == 0) {
 }
 
 event_date <<- historical_raw_data[grep("date", historical_raw_data[[1]], ignore.case = TRUE), ][[2]]
-event_date <<- as.Date(as.numeric(event_date), origin = "1899-12-30")
+event_date <<- parse_import_date(event_date) ## serial OR text dates; hard-stop on unparseable (no more literal "NA 00:00:00")
 event_date <<- format(event_date, "%Y-%m-%d")
 event_date <<- paste0(event_date, " 00:00:00")
 ##update site name to have date so unique for now...
