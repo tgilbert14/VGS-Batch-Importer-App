@@ -67,19 +67,22 @@ pasture_info <<- openxlsx::read.xlsx("www/pasture_data.xlsx")
 ## Define UI
 ui <- fluidPage(
   tags$head(
-    tags$script(src = "https://cdn.jsdelivr.net/npm/sweetalert2@11.10.0/dist/sweetalert2.all.min.js"),
-    tags$link(
-      rel = "stylesheet",
-      href = "https://cdn.jsdelivr.net/npm/sweetalert2@11.10.0/dist/sweetalert2.min.css"
-    ),
+    ## vendored locally — the jsdelivr CDN versions broke every offline /
+    ## CDN-blocked field laptop (Swal undefined = silent mode toggles)
+    tags$script(src = "vendor/sweetalert2.all.min.js"),
+    tags$link(rel = "stylesheet", href = "vendor/sweetalert2.min.css"),
+    tags$link(rel = "stylesheet", href = "importer.css"),
     tags$script(src = "confirm.js")
   ),
   br(),
-  
+
   ## general theme
   theme = shinytheme("slate"),
-  titlePanel("Historical Data Importer"),
-  br(),
+  tags$div(class = "importer-hero",
+    tags$h1("⛏️ Historical Data Importer"),
+    tags$div(class = "importer-tagline",
+             "Digging old datasheets into VGS — backed up, transactional, and sync-correct since 2026.")
+  ),
   ## to create new UI when needed (for SURVEYS)
   tags$div(id="newSidebar"),
   ## main sidebar for PROTOCOLS
@@ -163,8 +166,13 @@ ui <- fluidPage(
                       label = "Species Check", width = 140),
   ## update syncKey for loctor data after download syncable folders...
   shiny::actionButton(icon = icon("comment-dots"), inputId = "site.update",
-                      label = "Update Site Names", width = 165)
-  
+                      label = "Update Site Names", width = 165),
+
+  tags$div(class = "importer-footer",
+    tags$b("Safety net:"), " every import takes a database backup first and runs in ",
+    "one transaction — an error rolls everything back. ",
+    tags$b("Power Mode"), " = dry run (validates everything, commits nothing).")
+
 ) ## end of UI
 
 
@@ -179,14 +187,13 @@ server <- function(input, output, session) {
     
     # Show a modal when the button is pressed
     shinyalert("App Workflow", "**Run app and select batch import excel files**
-    >Use 'Power Mode' to check for errors<
-    >Update SpeciesReplace.xlsx with corrected species codes<
-    >Fix any other QAQC issues<
-    >Re-run app in normal mode with Species Replace on<
-    >Clean up folder and merge repeated sites<
-    >Download Folder Structure from server and place sites in correct folder<
-    >Run 'vgs_name_update.R' script in the Functions folder to create correct names (syncable only)<
-    >Sync Data as in pieces until all data is uploaded<",immediate = T,
+    >1. Power Mode ON = DRY RUN: validates everything, commits nothing<
+    >2. Fix errors it finds (SpeciesReplace.xlsx + QAQC workbook)<
+    >3. Power Mode OFF: the real import (backed up + transactional -
+    any error rolls the whole thing back, database untouched)<
+    >4. Sites auto-merge into existing ones; deletes are sync-safe<
+    >5. In VGS 5: move sites from the Local folder to their syncable folder<
+    >6. Sync - imported rows now carry a fresh SyncKey and upload correctly<",immediate = T,
                imageUrl = "images/anime.png", size = "m", imageWidth = 300, imageHeight = 200
     )
   })

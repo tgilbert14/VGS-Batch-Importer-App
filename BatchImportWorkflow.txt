@@ -1,24 +1,49 @@
+BATCH IMPORT WORKFLOW (updated 2026-08-07 for the data-safety hardening)
+========================================================================
+Every import now: (1) backs up VGS50.db to ProgramData/VGSData/backups,
+(2) runs in ONE transaction (any error = full rollback, database untouched),
+(3) stamps a FRESH SyncKey from SyncTracking so imported rows actually
+upload on sync (the old hardcoded key stranded them silently).
+Power Mode is a TRUE DRY RUN: full validation, nothing committed.
+
+SETUP (per client / forest)
 >Create protocol for sample insert
 >Edit/Update generic electronic sheet for transcription OR
-Obtain historical sheets and evaluate if data can be wrangled
->Create Client specific scripts for site info/creation, data wrangling
-per event type (e.g., LPI, freq, gc, ect.)
+ obtain historical sheets and evaluate if data can be wrangled
+>Create client-specific scripts for site info/creation, data wrangling
+ per event type (e.g., LPI, freq, gc, etc.)
 >Update app UI/server for Forest/Region of data sheets
->Import data in 'Power Mode', this bypasses many input errors and will
-generate a r_output file with errors to be fixed (e.g., species codes, gc counts, etc.)
+
+IMPORT LOOP
+>Run in 'Power Mode' (DRY RUN): validates everything, generates the
+ r_output log + QAQC workbook with every error, commits NOTHING
 >Update SpeciesReplace sheet with species to override incorrect ones
->Run in SpeciesReplace mode, see if any errors
->May need to adjust individual sheets or develop code to work with all imports or
-specific imports
->Once all obvious errors corrected, run batch import with speciesReplace on
+>Re-run dry runs until clean (no more "re-run in a clean database" —
+ nothing is ever half-written now)
+>Power Mode OFF + SpeciesReplace ON: the real import. Sites auto-merge
+ into pre-existing ones (the server-known site always survives; deletes
+ are tombstoned so they propagate on sync)
+
+VERIFY
 >Send species count output file to POCs for any possible corrections
->Check data for errors, pick ~5-10% of random data and intensely evaluate that the data
-is being inserted as expected (depended on import size)
->Merge sites with multiple years data (or develop script to merge them)
+>Check data: pick ~5-10% of random data and intensely evaluate that it
+ inserted as expected (depending on import size)
 >Go through Site and Protocol Notes and fix obvious spelling errors
->Checking location coordinates make sense for site name and folder structure
->Get rid of duplicate locators from merge
+>Check location coordinates make sense for site name and folder structure
 >Update to USFS naming convention
->Run comparison reports to see for species conflicts (or develop script)
->Test reporting options work and that data is displays as expected
+>Run comparison reports to check for species conflicts
+ (VGSLite can batch-download these now: Frequency/GC/Fetch Comparison)
+>Test reporting options work and that data displays as expected
+
+SYNC + SHIP
+>In VGS 5: move sites from the Local folder into their syncable folder
+>Sync — imported rows carry a fresh SyncKey and upload correctly
+>OLD imports from before the fix (stuck at SyncKey 33, never uploaded):
+ repair with Functions/locatorSyncState_update.R (set
+ repair_stranded_imports <- TRUE before sourcing)
 >Put data on DEV to test, then PROD if everything looks good!
+
+IF SOMETHING GOES WRONG
+>Failed import = automatic rollback; the pre-import backup is also in
+ ProgramData/VGSData/backups (newest VGS50_preimport_*.db)
+>Pre-hardening app behavior is preserved at git tag 'pre-hardening'

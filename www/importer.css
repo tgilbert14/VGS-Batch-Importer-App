@@ -1,0 +1,154 @@
+/* ==========================================================================
+   importer.css — the Batch Importer's "field archaeology" look.
+   Offline-safe: system fonts only, no external assets (USFS field laptops).
+   Layered over the slate bootstrap theme.
+   ========================================================================== */
+
+:root {
+  --pine:  #1e4d2b;
+  --moss:  #2e7d43;
+  --sprout:#7bd88f;
+  --sand:  #e8d5a3;
+  --clay:  #c77b3f;
+  --ink:   #10231a;
+  --card:  #232a26;
+}
+
+body {
+  background:
+    radial-gradient(ellipse 1200px 500px at 85% -10%, rgba(46,125,67,.14), transparent 60%),
+    radial-gradient(ellipse 900px 420px at -10% 110%, rgba(199,123,63,.10), transparent 60%),
+    #22262a;
+}
+
+/* --- hero header: pine-to-clay gradient with topo contour lines ---------- */
+.importer-hero {
+  position: relative;
+  overflow: hidden;
+  margin: 4px 0 18px 0;
+  padding: 20px 26px 24px 26px;
+  border-radius: 16px;
+  background:
+    repeating-radial-gradient(circle at 120% -40%,
+      transparent 0 34px, rgba(232,213,163,.07) 34px 36px),
+    linear-gradient(135deg, var(--pine) 0%, var(--moss) 58%, var(--clay) 130%);
+  box-shadow: 0 6px 24px rgba(0,0,0,.35);
+}
+.importer-hero h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: .5px;
+  color: #f4efdf;
+  text-shadow: 0 2px 6px rgba(0,0,0,.35);
+}
+.importer-tagline {
+  margin-top: 4px;
+  color: var(--sand);
+  font-size: 14px;
+  font-style: italic;
+  opacity: .92;
+}
+/* the dig strip: a slow-crawling dashed line, like a survey transect */
+.importer-hero::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 5px;
+  background: repeating-linear-gradient(90deg,
+    var(--sand) 0 22px, transparent 22px 34px);
+  opacity: .55;
+  animation: transect-crawl 18s linear infinite;
+}
+@keyframes transect-crawl { to { background-position: 340px 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .importer-hero::after { animation: none; }
+}
+
+/* --- the sidebar as a field notebook ------------------------------------ */
+.well {
+  background: var(--card);
+  border: 1px dashed rgba(232,213,163,.35);
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 4px rgba(0,0,0,.12), 0 4px 14px rgba(0,0,0,.25);
+}
+.well .checkbox label { color: var(--sand); font-weight: 600; }
+.well label.control-label { color: #cfe3d3; }
+
+/* --- boxes / main panel -------------------------------------------------- */
+.box {
+  background: var(--card);
+  border-radius: 14px;
+  border-top: 3px solid var(--moss);
+  box-shadow: 0 4px 14px rgba(0,0,0,.25);
+}
+.nav-tabs > li > a { border-radius: 10px 10px 0 0; color: var(--sand); }
+.nav-tabs > li.active > a,
+.nav-tabs > li.active > a:focus,
+.nav-tabs > li.active > a:hover {
+  background: var(--ink);
+  color: var(--sprout);
+  border-color: var(--moss);
+}
+
+/* --- buttons: sturdy field tools ----------------------------------------- */
+.btn {
+  border-radius: 10px;
+  font-weight: 600;
+  transition: transform .08s ease, box-shadow .12s ease, filter .12s ease;
+}
+.btn:hover  { transform: translateY(-1px); filter: brightness(1.08);
+              box-shadow: 0 3px 10px rgba(0,0,0,.3); }
+.btn:active { transform: translateY(1px) scale(.97); }
+#create, #create_survey, #submit_site_list {
+  background: linear-gradient(180deg, var(--moss), var(--pine));
+  border-color: var(--pine);
+  color: #f4efdf;
+}
+/* the shrimp abides — a little wiggle on the help button */
+#help:hover { animation: shrimp-wiggle .5s ease-in-out; }
+@keyframes shrimp-wiggle {
+  25% { transform: rotate(-8deg); }
+  75% { transform: rotate(8deg); }
+}
+@media (prefers-reduced-motion: reduce) { #help:hover { animation: none; } }
+
+/* --- the import log as a field radio / terminal -------------------------- */
+#status table {
+  width: 100%;
+  background: var(--ink);
+  border-radius: 10px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  color: var(--sprout);
+  box-shadow: inset 0 0 18px rgba(0,0,0,.5);
+}
+#status table td, #status table th {
+  border: none;
+  padding: 2px 10px;
+}
+#status table tr:first-child td { color: var(--sand); }
+
+/* --- inputs -------------------------------------------------------------- */
+select.form-control, input.form-control {
+  background: #1b211d;
+  color: #e8f2ea;
+  border: 1px solid rgba(123,216,143,.35);
+  border-radius: 8px;
+}
+select.form-control:focus, input.form-control:focus {
+  border-color: var(--sprout);
+  box-shadow: 0 0 0 3px rgba(123,216,143,.18);
+}
+
+/* --- footer --------------------------------------------------------------- */
+.importer-footer {
+  margin: 22px 0 8px 0;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(30,77,43,.25);
+  border: 1px solid rgba(123,216,143,.25);
+  color: #b9d6c1;
+  font-size: 12.5px;
+}
+.importer-footer b { color: var(--sprout); }
