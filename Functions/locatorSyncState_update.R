@@ -1,50 +1,59 @@
-## locatorSyncState_update — REPAIR TOOL for imports stranded by the old
-## hardcoded SyncKey (33).
+## locatorSyncState_update — REPORT: which data is still local?
+## Reads only. Changes nothing.
 ##
-## HISTORY: this script used to bump SyncKey on EVERY locator in the database,
-## which (a) mass re-uploaded pre-existing, server-known locators on the next
-## sync — able to overwrite newer portal-side edits with stale local copies —
-## and (b) repaired ONLY Locator, so the portal received locators whose parent
-## Site rows were still stranded below the sync watermark (dangling FKs).
+## HISTORY: this used to be a repair tool for old imports with the hardcoded
+## SyncKey 33. It gave them a new SyncKey and said "they will upload on the next
+## sync". That was wrong. Imported records are local (SyncState 1), and VGS 5
+## sends field records only with SyncState 0 or 4, whatever their SyncKey. So a
+## new SyncKey alone does nothing, and the repair was removed.
 ##
-## New imports don't need this: db_safety.R stamps a fresh watermark key on
-## every inserted row at import time. This tool exists only to repair OLD
-## imports that are stuck at the legacy key and have therefore never synced.
+## What does upload them: move the site in VGS 5 from the Local folder to a
+## portal folder. VGS then gives the records their state and number itself.
 ##
-## It is OPT-IN: nothing runs unless you set repair_stranded_imports <- TRUE
-## before sourcing, and it repairs ALL imported tables, scoped strictly to
-## rows still sitting at the legacy key with local SyncState.
+## Run it from the app folder, with or without RStudio:
+##   Rscript Functions/locatorSyncState_update.R
 
-LEGACY_STRANDED_KEY <- 33
+library(DBI)
 
-if (exists("repair_stranded_imports") && isTRUE(repair_stranded_imports)) {
-
-  ## fresh watermark key for the repair itself
-  k <- dbGetQuery(mydb, "SELECT Key FROM SyncTracking WHERE Status='LastTransaction'")$Key
-  repair_key <- as.numeric(k[1]) + 1
-
-  tables <- c("Site", "Locator", "SiteClass", "SiteClassLink",
-              "Protocol", "EventGroup", "Event", "Sample", "Inquiry")
-  total <- 0
-  for (tb in tables) {
-    n <- dbExecute(mydb, paste0(
-      "UPDATE ", tb, " SET SyncKey = ", repair_key,
-      " WHERE SyncKey = ", LEGACY_STRANDED_KEY, " AND SyncState = 1"))
-    if (n > 0) print(paste0("Re-stamped ", n, " stranded ", tb, " row(s)"))
-    total <- total + n
+local({
+  if (exists("mydb") && dbIsValid(mydb)) {
+    con <- mydb
+  } else {
+    db_path <- Sys.getenv("VGS_DB_PATH", "C:/ProgramData/VGSData/VGS50.db")
+    if (!file.exists(db_path)) stop("VGS database not found at ", db_path)
+    con <- dbConnect(RSQLite::SQLite(), db_path, flags = RSQLite::SQLITE_RO)
+    on.exit(dbDisconnect(con))
   }
 
-  ## advance the watermark so the desktop's next save stays above the repair
-  dbExecute(mydb, paste0(
-    "UPDATE SyncTracking SET Key = ", repair_key,
-    " WHERE Status = 'LastTransaction' AND Key < ", repair_key))
+  print("Records by table: local = not sent to the portal, portal = exchanged with it")
+  tables <- c("SiteClass", "SiteClassLink", "Site", "Locator", "Protocol",
+              "EventGroup", "Event", "Sample")
+  counts <- do.call(rbind, lapply(tables, function(tb) {
+    dbGetQuery(con, paste0("SELECT '", tb, "' AS TableName,
+      COALESCE(SUM(SyncState = 1), 0) AS Local,
+      COALESCE(SUM(SyncState IN (0, 4)), 0) AS Portal FROM ", tb))
+  }))
+  print(counts)
 
-  print(paste0("Repair complete: ", total,
-               " row(s) re-stamped to SyncKey ", repair_key,
-               " — they will upload on the next sync."))
-} else {
-  print(paste0(
-    "locatorSyncState_update: nothing to do. New imports are stamped correctly ",
-    "at insert time. To repair OLD imports stranded at SyncKey ",
-    LEGACY_STRANDED_KEY, ", set  repair_stranded_imports <- TRUE  and re-source."))
-}
+  local_sites <- dbGetQuery(con, "SELECT SiteID, COUNT(DISTINCT PK_Event) AS Events FROM Site
+    LEFT JOIN Event ON FK_Site = PK_Site WHERE Site.SyncState = 1 GROUP BY PK_Site ORDER BY SiteID")
+  print(paste0(nrow(local_sites), " local site(s)"))
+  if (nrow(local_sites) > 0) {
+    print(local_sites, row.names = FALSE)
+    print("These sites and their data are NOT on the portal. To send them: in VGS 5 move each site from the Local folder to its portal folder and then sync.")
+  }
+
+  ## local visits at a site that is on the portal already (an import that was
+  ## merged into it): moving the site is no answer here
+  mixed <- dbGetQuery(con, "SELECT SiteID, substr(Protocol.Date, 1, 10) AS Date, COUNT(DISTINCT PK_Event) AS Events
+    FROM Event INNER JOIN Site ON PK_Site = FK_Site
+    INNER JOIN EventGroup ON PK_EventGroup = FK_EventGroup
+    INNER JOIN Protocol ON PK_Protocol = FK_Protocol
+    WHERE Site.SyncState IN (0, 4) AND Event.SyncState = 1
+    GROUP BY PK_Site, PK_Protocol ORDER BY SiteID, Date")
+  if (nrow(mixed) > 0) {
+    print("Local visits at sites that are on the portal:")
+    print(mixed, row.names = FALSE)
+    print("These visits are NOT sent although their site is on the portal. Check in VGS 5 after a sync whether they arrived and ask VGS support if they did not.")
+  }
+})

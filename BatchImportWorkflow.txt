@@ -1,9 +1,11 @@
 BATCH IMPORT WORKFLOW (updated 2026-08-07 for the data-safety hardening)
 ========================================================================
+Close VGS 5 first: an import does not start while VGS 5 is open.
 Every import now: (1) backs up VGS50.db to ProgramData/VGSData/backups,
 (2) runs in ONE transaction (any error = full rollback, database untouched),
-(3) stamps a FRESH SyncKey from SyncTracking so imported rows actually
-upload on sync (the old hardcoded key stranded them silently).
+(3) stamps a FRESH SyncKey from SyncTracking (above every number in use).
+Imported data is LOCAL. It is not sent to the portal until its site is moved
+in VGS 5 from the Local folder to a portal folder (see SYNC + SHIP).
 Power Mode is a TRUE DRY RUN: full validation, nothing committed.
 
 SETUP (per client / forest)
@@ -18,11 +20,20 @@ IMPORT LOOP
 >Run in 'Power Mode' (DRY RUN): validates everything, generates the
  r_output log + QAQC workbook with every error, commits NOTHING
 >Update SpeciesReplace sheet with species to override incorrect ones
+>The log also reports a plant that is entered more than once in one quadrat,
+ e.g. when two old codes in SpeciesReplace get the same new code. Fix the
+ sheet: the real import stops on it
 >Re-run dry runs until clean (no more "re-run in a clean database" —
  nothing is ever half-written now)
->Power Mode OFF + SpeciesReplace ON: the real import. Sites auto-merge
- into pre-existing ones (the server-known site always survives; deletes
- are tombstoned so they propagate on sync)
+>Power Mode OFF + SpeciesReplace ON: the real import. A new site merges into
+ an older one only if exactly one older site has the same name in the same
+ pasture, allotment, district and forest folder (the older site survives;
+ deletes are tombstoned so they propagate on sync)
+>New sites that share a name but could not be merged stay separate. They are
+ listed at the end and in the log ("SITE NOT MERGED"). Check them in VGS 5
+>Also listed: visits that are now in VGS twice (a file that was imported
+ before), and sites on the portal that got new visits. Those visits stay
+ local and are not sent
 
 VERIFY
 >Send species count output file to POCs for any possible corrections
@@ -30,20 +41,22 @@ VERIFY
  inserted as expected (depending on import size)
 >Go through Site and Protocol Notes and fix obvious spelling errors
 >Check location coordinates make sense for site name and folder structure
->Update to USFS naming convention
+>Update to USFS naming convention, by hand in VGS 5 (the button "Look Up Site
+ Names" only opens the USFS pasture list, it changes nothing)
 >Run comparison reports to check for species conflicts
  (VGSLite can batch-download these now: Frequency/GC/Fetch Comparison)
 >Test reporting options work and that data displays as expected
 
 SYNC + SHIP
 >In VGS 5: move sites from the Local folder into their syncable folder
->Sync — imported rows carry a fresh SyncKey and upload correctly
->OLD imports from before the fix (stuck at SyncKey 33, never uploaded):
- repair with Functions/locatorSyncState_update.R (set
- repair_stranded_imports <- TRUE before sourcing)
+>Sync — data uploads only after that move. Data that is still in the Local
+ folder is never sent, whatever its SyncKey
+>To see what is still local (also OLD imports with SyncKey 33):
+ Rscript Functions/locatorSyncState_update.R   (a report, changes nothing)
 >Put data on DEV to test, then PROD if everything looks good!
 
 IF SOMETHING GOES WRONG
 >Failed import = automatic rollback; the pre-import backup is also in
  ProgramData/VGSData/backups (newest VGS50_preimport_*.db)
+>To undo an import that worked: VGSLite 3.1, "Go back to a backup"
 >Pre-hardening app behavior is preserved at git tag 'pre-hardening'

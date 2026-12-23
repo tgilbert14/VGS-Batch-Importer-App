@@ -1,3 +1,10 @@
+## folders for the reports (left out of the repository, so a fresh copy has none)
+for (report_dir in c("Conflicts", "SiteClassNameChecks", "SpeciesReplaceBackups")) {
+  dir.create(paste0(app_path, "/www/", report_dir), showWarnings = FALSE)
+}
+## filled below only if the database has both frequency and ground cover
+missing_data <- data.frame()
+
 ## read in output log for qa/qc reports ->
 qaqc <- read_csv(paste0(app_path, "/www/r_output.txt"))
 #View(qaqc)
@@ -90,16 +97,20 @@ if (power_mode == TRUE) {
 }
 
 ## Check all species added BY SITE
-sp_count_site <- paste0("SELECT DISTINCT SiteID, Protocol.Date, PK_Species, Species.NewSynonym as 'Updated Code', SpeciesName, CommonName, SpeciesQualifier, Count(PK_Species)  from Protocol
+## (by the key of the site: site names are not unique)
+sp_count_site <- paste0("SELECT quote(PK_Site) as SiteKey, SiteID, Protocol.Date, PK_Species, Species.NewSynonym as 'Updated Code', SpeciesName, CommonName, SpeciesQualifier, Count(PK_Species)  from Protocol
   INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
   INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
   INNER JOIN Site ON Site.PK_Site = Event.FK_Site
   INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
   INNER JOIN Species ON Species.PK_Species = Sample.FK_Species
   where List = 'NRCS' and eventName LIKE '%Frequency%'
-  group by SiteID, Protocol.Date, PK_Species, SpeciesName, CommonName, SpeciesQualifier")
+  group by PK_Site, Protocol.Date, PK_Species, SpeciesName, CommonName, SpeciesQualifier
+  order by SiteID, PK_Site, Protocol.Date, PK_Species, SpeciesQualifier")
 
 species_count_by_site <- dbGetQuery(mydb, sp_count_site)
+species_count_site_keys <- species_count_by_site$SiteKey
+species_count_by_site$SiteKey <- NULL
 
 write.xlsx(species_count_by_site, paste0(app_path, "/www/Conflicts/species_count_by_site.xlsx"))
 
@@ -131,6 +142,10 @@ sp_code_df <- sp_code_df %>%
   arrange(V1)
 
 names(sp_code_df)<- "OldCodes"
+}
+
+## only if there are codes to replace (other species errors have none)
+if (nrow(sp_errors) > 1 && nrow(sp_code_df) > 0) {
 new_codes<- data.frame("NewCode"="")
 sp_update_file<- cbind(sp_code_df, new_codes)
 
@@ -182,59 +197,83 @@ if (power_mode == TRUE) {
 }
 
 
-## query transects in use for freq and count # of species per event
-## flag if not expected 80 per transect !!
+## query transects in use for freq and count # of gc points per site visit
+## flag if not what the form plans per transect !!
+## (by the key of the site: site names are not unique)
 ## -- to get transects being used for freq
-transect_q <- "SELECT siteID, Protocol.Date, count(DISTINCT transect) from Protocol
+transect_q <- "SELECT quote(PK_Site) as SiteKey, SiteID, Protocol.Date, count(DISTINCT transect) from Protocol
 INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
 INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
 where eventName LIKE '%Frequency%'
-group by siteID, Protocol.Date
+group by PK_Site, Protocol.Date
 order by SiteID"
-## -- to get # of gc per site/date
-gc_points_q <- "SELECT DISTINCT SiteID, Protocol.Date, count(PK_Sample) from Protocol
+## -- to get # of gc points per form of a site visit, with the settings of the
+## form. A form without records counts as 0. Tally forms have one record per
+## category instead of one per point, so they cannot be counted here.
+gc_points_q <- "SELECT quote(PK_Site) as SiteKey, SiteID, Protocol.Date, ProtocolName, EventName,
+EventGroup.Attributes as GroupSettings, Event.Attributes as EventSettings,
+count(PK_Sample), count(DISTINCT transect) as gc_transects from Protocol
 INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
-INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
-where eventName LIKE '%Point Ground Cover%'
-group by SiteID, Protocol.Date
+LEFT JOIN Sample ON Sample.FK_Event = Event.PK_Event
+where eventName LIKE '%Point Ground Cover%' and eventName NOT LIKE '%tally%'
+group by PK_Event
 order by SiteID"
 
-## -- to get # of gc per site/date
-notes_q <- "SELECT DISTINCT SiteID, Protocol.Date, Site.Notes as 'S.notes', Protocol.Notes as 'P.notes' from Protocol
+## -- to get the notes per site/date
+notes_q <- "SELECT quote(PK_Site) as SiteKey, Protocol.Date, Site.Notes as 'S.notes', group_concat(DISTINCT Protocol.Notes) as 'P.notes' from Protocol
 INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
-INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
-group by SiteID, Protocol.Date
-order by SiteID"
+group by PK_Site, Protocol.Date"
 
 transect_by_site <- dbGetQuery(mydb, transect_q)
 gc_points_by_site <- dbGetQuery(mydb, gc_points_q)
 notes <- dbGetQuery(mydb, notes_q)
 
-data_summary <- full_join(transect_by_site, gc_points_by_site)
+## reads one number out of the settings (XML) of a form, NA if it is not there
+form_setting <- function(settings, id) {
+  found <- str_match(settings, regex(paste0("<ID>", id, "</ID>(?:(?!<ID>).)*?<Value>\\s*([0-9.]+)\\s*</Value>"), dotall = TRUE))
+  as.numeric(found[, 2])
+}
+gc_points_by_site$planned <- form_setting(gc_points_by_site$GroupSettings, "SamplesPerTransect") *
+  form_setting(gc_points_by_site$EventSettings, "PointsPerSample")
 
-data_sum_expected <- data_summary %>% 
-  mutate("Expected gc points" = `count(DISTINCT transect)`*80)
+## if the form does not say: what is usual for that form in this database (at
+## least 3 visits with records, and the same number in more than half of them)
+gc_points_by_site$usual <- NA_real_
+for (form in unique(paste(gc_points_by_site$ProtocolName, gc_points_by_site$EventName))) {
+  this_form <- paste(gc_points_by_site$ProtocolName, gc_points_by_site$EventName) == form
+  per_transect <- (gc_points_by_site$`count(PK_Sample)` / gc_points_by_site$gc_transects)[this_form]
+  per_transect <- per_transect[is.finite(per_transect)]
+  most_often <- sort(table(per_transect), decreasing = TRUE)
+  if (length(per_transect) >= 3 && most_often[1] > length(per_transect) / 2) {
+    gc_points_by_site$usual[this_form] <- as.numeric(names(most_often)[1])
+  }
+}
+
+data_summary <- full_join(transect_by_site, gc_points_by_site, by = c("SiteKey", "SiteID", "Date"))
+
+## expected = points per transect x frequency transects of the visit (or ground
+## cover transects if the visit has no frequency)
+data_sum_expected <- data_summary %>%
+  mutate("Points per transect" = coalesce(planned, usual),
+         "From" = case_when(!is.na(planned) ~ "form settings", !is.na(usual) ~ "usual for this form"),
+         "Expected gc points" = `Points per transect` * coalesce(`count(DISTINCT transect)`, gc_transects))
+
+data_sum_expected <- left_join(data_sum_expected, notes, by = c("SiteKey", "Date")) %>%
+  select(SiteID, Date, EventName, `count(DISTINCT transect)`, `count(PK_Sample)`,
+         `Expected gc points`, `Points per transect`, From, S.notes, P.notes)
 #View(data_sum_expected)
 
-data_sum_expected <- left_join(data_sum_expected, notes)
-
-## possible data entry errors to check in data
-see_me_unexpected <- data_sum_expected %>% 
-  filter(data_sum_expected$`count(PK_Sample)` != data_sum_expected$`Expected gc points`)
-
-see_me_is.na <- data_sum_expected %>% 
-  filter(is.na(data_sum_expected$`count(PK_Sample)`)) %>% 
-  arrange(SiteID)
-
-see_me_is.na$`count(PK_Sample)`[is.na(see_me_is.na$`count(PK_Sample)`)] <- 0
-
-see_me_gc_errors <- rbind(see_me_unexpected, see_me_is.na)
+## possible data entry errors to check in data. A visit without a ground cover
+## form, or with a form that says nothing about its points, is not judged.
+see_me_gc_errors <- data_sum_expected %>%
+  filter(`count(PK_Sample)` != `Expected gc points` | (`count(PK_Sample)` == 0 & `count(DISTINCT transect)` > 0)) %>%
+  arrange(`count(PK_Sample)` == 0, SiteID)
 
 write.xlsx(see_me_gc_errors, paste0(app_path, "/www/Conflicts/possible_data_errors_gc.xlsx"))
 if (power_mode == TRUE) {
@@ -245,7 +284,7 @@ if (power_mode == TRUE) {
 
 
 ## checking for messed up dates
-date_check <- data_summary %>% 
+date_check <- data_sum_expected %>% 
   filter(str_detect(Date, fixed("NA")))
 
 write.xlsx(date_check, paste0(app_path, "/www/Conflicts/possible_date_errors.xlsx"))
@@ -258,10 +297,13 @@ if (power_mode == TRUE) {
 
 ## looking for duplicates for species code in data - possible comparison report conflicts to fix
 sp_qc_data <- read.xlsx(paste0(app_path,"/www/Conflicts/species_count_by_site.xlsx"))
+sp_qc_data$SiteKey <- species_count_site_keys
 #View(sp_qc_data)
 possible_duplicated_species <- sp_qc_data %>% 
-  group_by(SiteID) %>%
-  filter(duplicated(PK_Species))
+  group_by(SiteKey) %>%
+  filter(duplicated(PK_Species)) %>%
+  ungroup() %>%
+  select(!SiteKey)
 #View(possible_duplicated_species)
 possible_duplicated_species <- possible_duplicated_species %>% 
   select(!`Count(PK_Species)`)
@@ -288,30 +330,16 @@ if (power_mode == FALSE) {
   if (ServerKey == "USFS R6-RR") {
     ## set USDA states to compare ->
     selected_state <- c("California","Oregon","Washington","Idaho","Nevada")
-    state_num <- 1
-    ## temp df to bind to later
-    final_sp_list <- data.frame("code" = "")
-    while (state_num < length(selected_state)+1) {
-      ## goes through each state
-      selected_state_s<- selected_state[state_num]
-      selected_state_file_path<- paste0(app_path,"/www/sp_lists_USDA/",selected_state_s,".csv")
-      
-      st_plant_data<- read_csv(selected_state_file_path)
-      ## get species code name
-      sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$symbol))
-      names(sp_codes_avaliable_by_state) <- "code"
-      ## get species code synomns to help catch old codes
-      more_sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$synonym_symbol))
-      names(more_sp_codes_avaliable_by_state) <- "code"
-      
-      final_sp_list_temp <- unique(rbind(sp_codes_avaliable_by_state, more_sp_codes_avaliable_by_state)) %>%
-        arrange(code)
-      
-      final_sp_list <- rbind(final_sp_list, final_sp_list_temp)
-      
-      state_num = state_num+1
-    }
-    
+    ## a missing or wrong state list only skips this check, not the workbook
+    final_sp_list <- tryCatch(read_state_codes(selected_state), error = function(e) {
+      print(paste0("State plant check skipped: ", conditionMessage(e)))
+      shinyalert("State plant check skipped", conditionMessage(e), type = "warning", immediate = T)
+      NULL
+    })
+  } else {
+    final_sp_list <- NULL
+  }
+  if (!is.null(final_sp_list)) {
     ## plant list of all codes in selected states from USDA website
     final_sp_list_temp <- unique(final_sp_list)
     

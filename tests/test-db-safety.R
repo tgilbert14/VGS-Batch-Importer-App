@@ -30,6 +30,8 @@ dbExecute(mydb, "CREATE TABLE TombStone (PK_TombStone BLOB, PK BLOB, PKString TE
 
 source("Functions/VGS_functions_R.R")   # GUID()
 source("Functions/db_safety.R")
+real_vgs_is_running <- vgs_is_running
+vgs_is_running <- function() FALSE      # the tests must not depend on VGS 5 here
 
 ## --- SyncKey minting -----------------------------------------------------
 expect_error("import_sync_key() refuses to run before vgs_begin_import()",
@@ -56,8 +58,59 @@ check("backup file created", file.exists(b))
 check("backup lives in a backups/ dir next to the db",
       basename(dirname(b)) == "backups")
 
+b2 <- vgs_backup_db(db_loc, keep = 2)
+check("a second backup in the same second gets its own name", file.exists(b2) && b2 != b)
+b3 <- vgs_backup_db(db_loc, keep = 2)
+check("only the newest two are kept", length(list.files(dirname(b), "preimport")) == 2 && file.exists(b3))
+bc <- dbConnect(RSQLite::SQLite(), b3)
+check("the backup holds the data", dbGetQuery(bc, "SELECT COUNT(*) AS n FROM TombStone")$n == 1)
+dbDisconnect(bc)
+
+## --- several counters ----------------------------------------------------
+## some databases have two LastTransaction rows, and CurrentSyncKey can be higher
+invisible(dbExecute(mydb, "UPDATE SyncTracking SET Key = 150 WHERE Status = 'CurrentSyncKey'"))
+invisible(dbExecute(mydb, "UPDATE SyncTracking SET Key = 1 WHERE Status = 'LastTransaction'"))
+invisible(dbExecute(mydb, "INSERT INTO SyncTracking VALUES ('st3','LastTransaction',120)"))
+check("the number is above every LastTransaction row and CurrentSyncKey", vgs_begin_import(mydb) == 151)
+vgs_finish_import(mydb)
+check("every LastTransaction row is raised, CurrentSyncKey is not touched", identical(
+  sort(dbGetQuery(mydb, "SELECT Status || Key AS k FROM SyncTracking")$k),
+  c("CurrentSyncKey150", "LastTransaction151", "LastTransaction151")))
+invisible(dbExecute(mydb, "DELETE FROM SyncTracking WHERE PK_SyncTracking IN ('st2', 'st3')"))
+expect_error("no LastTransaction row stops the import", vgs_begin_import(mydb))
+invisible(dbExecute(mydb, "INSERT INTO SyncTracking VALUES ('st2','LastTransaction',200)"))
+
+## --- a whole import ------------------------------------------------------
+invisible(dbExecute(mydb, "CREATE TABLE Visit (Name TEXT, SyncKey INTEGER)"))
+visits <- function() dbGetQuery(mydb, "SELECT * FROM Visit")
+counter <- function() dbGetQuery(mydb, "SELECT Key FROM SyncTracking WHERE Status = 'LastTransaction'")$Key
+add <- function(name) dbExecute(mydb, "INSERT INTO Visit VALUES (?, ?)", params = list(name, import_sync_key()))
+vgs_run_import(add("A"))
+check("an import is saved with a new number", visits()$SyncKey == 201 && counter() == 201)
+expect_error("an import with an error stops", vgs_run_import({ add("B"); stop("bad sheet") }))
+check("and leaves nothing behind", nrow(visits()) == 1 && counter() == 201)
+invisible(capture.output(vgs_run_import({ add("C"); seen <- nrow(visits()) }, dry_run = TRUE)))
+check("a dry run does the work and saves nothing", seen == 2 && nrow(visits()) == 1 && counter() == 201)
+check("a dry run has its own backup", length(list.files(dirname(b), "dryrun")) == 1)
+check("the backup before the import does not have the import", {
+  newest <- max(list.files(dirname(b), "preimport", full.names = TRUE))
+  bc <- dbConnect(RSQLite::SQLite(), newest); on.exit(dbDisconnect(bc))
+  nrow(dbGetQuery(bc, "SELECT * FROM Visit")) <= 1
+})
+other <- dbConnect(RSQLite::SQLite(), db_loc)
+invisible(dbExecute(other, "BEGIN IMMEDIATE"))
+expect_error("another program that is writing stops the import", vgs_run_import(add("D")))
+invisible(dbExecute(other, "ROLLBACK"))
+dbDisconnect(other)
+
+vgs_is_running <- function() TRUE
+expect_error("no import while VGS 5 is open", vgs_run_import(add("E")))
+expect_error("no backup while VGS 5 is open", vgs_backup_db(db_loc))
+check("nothing was written", nrow(visits()) == 1)
+check("asking Windows for VGS.exe gives yes or no", is.logical(real_vgs_is_running()) && length(real_vgs_is_running()) == 1)
+
 ## --- transaction rollback (the whole point) ------------------------------
-dbExecute(mydb, "CREATE TABLE Site (PK_Site TEXT, SiteID TEXT, SyncKey INTEGER)")
+invisible(dbExecute(mydb, "CREATE TABLE Site (PK_Site TEXT, SiteID TEXT, SyncKey INTEGER)"))
 tryCatch(
   dbWithTransaction(mydb, {
     dbExecute(mydb, "INSERT INTO Site VALUES ('s1','A',101)")

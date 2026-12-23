@@ -48,12 +48,30 @@ Hex <<- function(vgs5_guid) {
 find_label <<- function(data, search_term, location=c("right","left"), multiple = TRUE, col=2) {
   location <- tolower(location[1]) ## first choice only — a vector default broke the == checks
 
-  col_name <- names(data)[col]
+  ## a cell that is the label itself goes before a cell that only has the word
+  ## in it (a site note like "bull in pasture" is not the Pasture label)
+  plain <- function(x) tolower(trimws(sub(":\\s*$", "", x)))
+  exact_rows <- function(col) which(plain(data[[col]]) == plain(search_term))
+  word_rows <- function(col) grep(search_term, data[[col]], ignore.case = TRUE)
+  ## no column given: column 2 first, then the others too (some sheets have the
+  ## labels in column 1)
+  cols <- col
+  if (missing(col)) {
+    cols <- c(col, if (location == "right") seq_len(ncol(data) - 1) else seq_len(ncol(data))[-1])
+  }
+  find_rows <- word_rows
+  for (rows_with in list(exact_rows, word_rows)) {
+    here <- cols[vapply(cols, function(i) length(rows_with(i)) > 0, TRUE)]
+    if (length(here) > 0) {
+      col <- here[1]
+      find_rows <- rows_with
+      break
+    }
+  }
 
   ## search for the CALLER's term (this used to be hardcoded to "Pasture",
   ## so every lookup returned the pasture row's neighbor regardless)
-  d <- data %>%
-    filter(grepl(search_term, .data[[col_name]], ignore.case = TRUE))
+  d <- data[head(find_rows(col), 1), ]
 
   ## only for 1st column
   if (location == "right") {
@@ -67,7 +85,7 @@ find_label <<- function(data, search_term, location=c("right","left"), multiple 
   }
   
   ## if NA
-  if (is.na(found_data) || nrow(found_data) == 0) {
+  if (nrow(found_data) == 0 || is.na(found_data)) {
     found_data <- paste0("Nothing found called '", search_term, "'")
   }
   return(found_data)
