@@ -1,4 +1,4 @@
-db_loc <<- "C:/ProgramData/VGSData/VGS50.db"
+db_loc <<- Sys.getenv("VGS_DB_PATH", "C:/ProgramData/VGSData/VGS50.db")
 mydb <<- dbConnect(RSQLite::SQLite(), dbname = db_loc)
 
 if (method == "NF") {

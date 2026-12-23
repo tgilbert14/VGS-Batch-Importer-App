@@ -55,8 +55,10 @@ long <- historical_raw_data[grep("longitude", historical_raw_data[[1]], ignore.c
 #find_label(historical_raw_data, search_term = "Pasture", location = "right", col=2)
 
 ## SiteClass Table -->
-pasture <- find_label(historical_raw_data, search_term = "Pasture", location = "right", col=2)
-allotment <- find_label(historical_raw_data, search_term = "Allotment", location = "right", col=2)
-forest <- find_label(historical_raw_data, search_term = "Forest", location = "right", col=2)
-ranger_district <- find_label(historical_raw_data, search_term = "Ranger District", location = "right", col=2)
+## (no col = 2 here: the 2025 sheets have these labels in column 1, and then
+## every site ended up in "Unknown" folders)
+pasture <- find_label(historical_raw_data, search_term = "Pasture", location = "right")
+allotment <- find_label(historical_raw_data, search_term = "Allotment", location = "right")
+forest <- find_label(historical_raw_data, search_term = "Forest", location = "right")
+ranger_district <- find_label(historical_raw_data, search_term = "Ranger District", location = "right")
 

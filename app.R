@@ -32,7 +32,8 @@ library(sp)
 #library(rgdal)
 
 ## SQL local Connection info from R to local VGS5 (VGS50.db)
-db_loc <<- "C:/ProgramData/VGSData/VGS50.db"
+## (set the environment variable VGS_DB_PATH to use another file, e.g. a copy)
+db_loc <<- Sys.getenv("VGS_DB_PATH", "C:/ProgramData/VGSData/VGS50.db")
 ## Never blind-connect: RSQLite silently CREATES an empty db at this path if
 ## the file is missing, and the import would then run against a hollow shell.
 if (!file.exists(db_loc)) {
@@ -51,6 +52,33 @@ source(paste0(app_path, "/Functions/data_validation.R"), local = T)
 ## Sourced at TOP LEVEL so import_sync_key() is reachable from every importer
 ## frame (the importers define their functions with <<-).
 source(paste0(app_path, "/Functions/db_safety.R"))
+
+## USDA plant lists by state
+source(paste0(app_path, "/Functions/usda_state_lists.R"))
+
+## folder for the reports (left out of the repository, so a fresh copy has none)
+dir.create(paste0(app_path, "/www/Conflicts"), showWarnings = FALSE)
+
+## filled by notes_update.R: new sites that were not merged with an older one
+sites_left_separate <<- character(0)
+## and visits that were in the database already (same site, date and protocol)
+visits_twice <<- character(0)
+## and older sites on the portal that got new visits
+merged_to_portal <<- character(0)
+
+## text for the last pop up of an import
+import_done_text <- function() {
+  part <- function(intro, items) {
+    if (length(items) == 0) return("")
+    more <- length(items) - 10
+    paste0("\n\n", intro, " Check them in VGS 5:\n", paste(head(items, 10), collapse = "\n"),
+           if (more > 0) paste0("\n... and ", more, " more, see the log"))
+  }
+  paste0("**Batch Import Complete**",
+         part("These new sites were NOT merged with a site of the same name.", sites_left_separate),
+         part("These sites are on the portal, but their new visits are local and will NOT be sent.", merged_to_portal),
+         part("These visits are now in VGS TWICE. Was the file imported before?", visits_twice))
+}
 
 ## power mode will push past species insert errors but reference them in output.log
 # power_mode=TRUE
@@ -164,9 +192,9 @@ ui <- fluidPage(
   ## check species against USDA plant database for that state
   shiny::actionButton(icon = icon("wand-magic-sparkles"), inputId = "usda_check",
                       label = "Species Check", width = 140),
-  ## update syncKey for loctor data after download syncable folders...
+  ## look up USFS names for sites in syncable folders (changes nothing)...
   shiny::actionButton(icon = icon("comment-dots"), inputId = "site.update",
-                      label = "Update Site Names", width = 165),
+                      label = "Look Up Site Names", width = 175),
 
   tags$div(class = "importer-footer",
     tags$b("Safety net:"), " every import takes a database backup first and runs in ",
@@ -191,9 +219,11 @@ server <- function(input, output, session) {
     >2. Fix errors it finds (SpeciesReplace.xlsx + QAQC workbook)<
     >3. Power Mode OFF: the real import (backed up + transactional -
     any error rolls the whole thing back, database untouched)<
-    >4. Sites auto-merge into existing ones; deletes are sync-safe<
-    >5. In VGS 5: move sites from the Local folder to their syncable folder<
-    >6. Sync - imported rows now carry a fresh SyncKey and upload correctly<",immediate = T,
+    >4. A new site merges into an older one only if exactly one older site has
+    the same name in the same folder. Others are listed in the log<
+    >5. In VGS 5: move sites from the Local folder to their syncable folder.
+    Imported data is local and is NOT sent before that<
+    >6. Sync in VGS 5<",immediate = T,
                imageUrl = "images/anime.png", size = "m", imageWidth = 300, imageHeight = 200
     )
   })
@@ -317,40 +347,28 @@ server <- function(input, output, session) {
     ## then the transaction is deliberately rolled back — the old behavior
     ## left Site/Protocol/Event scaffolds behind while skipping only Samples.
     dry_run <- isTRUE(power_mode) || identical(power_mode, "TRUE")
+    sites_left_separate <<- character(0)
+    visits_twice <<- character(0)
+    merged_to_portal <<- character(0)
     import_ok <- tryCatch({
-      vgs_backup_db()
-      run_import <- function() {
-        dbWithTransaction(mydb, {
-          vgs_begin_import()
-          read_import_data(Protocol = input$Protocol, ServerKey = input$ServerKey, Protocol_2 = input$Protocol_2)
-          ## updating attribute table/form settings when needed
-          source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
-          ## concatenating siteID in front of site notes + merging duplicate sites
-          source(paste0(app_path, "/Functions/notes_update.R"), local = T)
-          vgs_finish_import()
-          if (dry_run) stop("__POWER_MODE_ROLLBACK__")
-        })
-      }
-      if (dry_run) {
-        tryCatch(run_import(), error = function(e) {
-          if (grepl("__POWER_MODE_ROLLBACK__", conditionMessage(e), fixed = TRUE)) {
-            print("POWER MODE dry run complete — all writes rolled back, database unchanged.")
-          } else {
-            stop(e)
-          }
-        })
-      } else {
-        run_import()
-      }
+      vgs_run_import(dry_run = dry_run, {
+        read_import_data(Protocol = input$Protocol, ServerKey = input$ServerKey, Protocol_2 = input$Protocol_2)
+        ## updating attribute table/form settings when needed
+        source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
+        ## concatenating siteID in front of site notes + merging duplicate sites
+        source(paste0(app_path, "/Functions/notes_update.R"), local = T)
+      })
       TRUE
     }, error = function(e) {
       print(paste0("IMPORT FAILED — database rolled back, nothing was written. Error: ",
                    conditionMessage(e)))
+      import_error <<- conditionMessage(e)
       FALSE
     })
 
     if (import_ok) {
-      shinyalert("Done!", "Data imported. Attributes updated, sites merged.", type = "success", immediate = T)
+      shinyalert("Done!", if (dry_run) "Dry run finished. Nothing was saved." else "Data imported. Attributes updated, sites merged.",
+                 type = "success", immediate = T)
       ## pop up for species errors in VGS (report-only: writes Excel, not the DB)
       shinyalert("Creating...", "QAQC workbook for data checks", type = "info", immediate = T)
       tryCatch(source(paste0(app_path, "/Functions/species_qaqc_check.R"), local = T),
@@ -365,7 +383,7 @@ server <- function(input, output, session) {
 
     if (!import_ok) {
       shinyalert("Import failed — database unchanged",
-                 "The database was rolled back to its pre-import state. See the log below / www/r_output.txt for the error.",
+                 paste0(import_error, "\n\nThe database is as it was before the import. See the log below / www/r_output.txt."),
                  type = "error", immediate = T)
     }
     
@@ -386,6 +404,9 @@ server <- function(input, output, session) {
                                 last = nchar(data_log_output[nrow(data_log_output), ])
       )
       
+      ## a failed import already has its own message
+      if (!import_ok) return(data_log_output)
+      
       ## if in power mode - different message
       if (power_mode == TRUE) {
         ## message for output log, pop up species update file
@@ -398,7 +419,7 @@ server <- function(input, output, session) {
       
       ## only if not in power mode
       if (power_mode == FALSE) {
-        shinyalert("Niceee!", "**Batch Import Complete**",
+        shinyalert("Niceee!", import_done_text(),
                    type = "success",
                    closeOnClickOutside = F,
                    immediate = T
@@ -428,19 +449,20 @@ server <- function(input, output, session) {
     source(paste0(app_path, "/Functions/historical_data_importer_surveys.R"), local = T)
 
     ## Backup + one transaction — any error rolls the whole survey import back.
+    sites_left_separate <<- character(0)
+    visits_twice <<- character(0)
+    merged_to_portal <<- character(0)
     import_ok <- tryCatch({
-      vgs_backup_db()
-      dbWithTransaction(mydb, {
-        vgs_begin_import()
+      vgs_run_import({
         read_import_data(Protocol = input$survey, ServerKey = NULL)
         source(paste0(app_path, "/Functions/attribute_update.R"), local = T)
         source(paste0(app_path, "/Functions/notes_update.R"), local = T)
-        vgs_finish_import()
       })
       TRUE
     }, error = function(e) {
       print(paste0("IMPORT FAILED — database rolled back, nothing was written. Error: ",
                    conditionMessage(e)))
+      import_error <<- conditionMessage(e)
       FALSE
     })
 
@@ -459,7 +481,7 @@ server <- function(input, output, session) {
 
     if (!import_ok) {
       shinyalert("Import failed — database unchanged",
-                 "The database was rolled back to its pre-import state. See the log below / www/r_output.txt for the error.",
+                 paste0(import_error, "\n\nThe database is as it was before the import. See the log below / www/r_output.txt."),
                  type = "error", immediate = T)
     }
 
@@ -480,6 +502,9 @@ server <- function(input, output, session) {
                                 last = nchar(data_log_output[nrow(data_log_output), ])
       )
       
+      ## a failed import already has its own message
+      if (!import_ok) return(data_log_output)
+      
       ## if in power mode - different message
       if (power_mode == TRUE) {
         ## message for output log, pop up species update file
@@ -492,7 +517,7 @@ server <- function(input, output, session) {
       
       ## only if not in power mode
       if (power_mode == FALSE) {
-        shinyalert("Niceee!", "**Batch Import Complete**",
+        shinyalert("Niceee!", import_done_text(),
                    type = "success",
                    closeOnClickOutside = F,
                    immediate = T
@@ -514,14 +539,14 @@ server <- function(input, output, session) {
     
     Sys.sleep(1)
     ## Check all species added by Site
-    sp_count_2 <- paste0(" SELECT DISTINCT SiteID, SpeciesName, SpeciesQualifier, PK_Species, CommonName, Count(PK_Species)  from Protocol
+    sp_count_2 <- paste0(" SELECT SiteID, SpeciesName, SpeciesQualifier, PK_Species, CommonName, Count(PK_Species)  from Protocol
   INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
   INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
   INNER JOIN Site ON Site.PK_Site = Event.FK_Site
   INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
   INNER JOIN Species ON Species.PK_Species = Sample.FK_Species
   where List = 'NRCS'
-  group by SiteID, PK_Species, SpeciesName, CommonName, SpeciesQualifier
+  group by PK_Site, PK_Species, SpeciesName, CommonName, SpeciesQualifier
   order by SiteID, SpeciesName, SpeciesQualifier, PK_Species, CommonName")
     
     species_count_2 <- dbGetQuery(mydb, sp_count_2)
@@ -535,6 +560,11 @@ server <- function(input, output, session) {
     
     plant_files<- list.files("www/sp_lists_USDA/")
     state_names<- substr(plant_files, 0 , nchar(plant_files)-4)
+    if (length(state_names) == 0) {
+      shinyalert("No USDA plant lists", paste0("Put the USDA plant lists (one file per state, like Oregon.csv) in ",
+                 app_path, "/www/sp_lists_USDA and try again."), type = "error", immediate = T)
+      return()
+    }
 
     # Show a modal when the button is clicked
     showModal(modalDialog(
@@ -562,51 +592,13 @@ server <- function(input, output, session) {
         #selected_state<- c("Idaho", "Nevada", "Colorado")
         selected_state<- input$st_pick
         
-        ## state selection and file read - only 1 selection
-        if (length(selected_state) == 1) {
-          
-          selected_state_file_path<- paste0(app_path,"/www/sp_lists_USDA/",selected_state,".csv")
-          
-          st_plant_data<- read_csv(selected_state_file_path)
-          ## get species code name
-          sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$symbol))
-          names(sp_codes_avaliable_by_state) <- "code"
-          ## get species code synomns to help catch old codes
-          more_sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$synonym_symbol))
-          names(more_sp_codes_avaliable_by_state) <- "code"
-          
-          final_sp_list <- unique(rbind(sp_codes_avaliable_by_state, more_sp_codes_avaliable_by_state)) %>%
-            arrange(code)
-      
-        } else { ## if more than 1 state selected
-          state_num <- 1
-          ## temp df to bind to later
-          final_sp_list <- data.frame("code" = "")
-          while (state_num < length(selected_state)+1) {
-            ## goes through each state
-            state<- selected_state[state_num]
-            selected_state_file_path<- paste0(app_path,"/www/sp_lists_USDA/",state,".csv")
-            
-            st_plant_data<- read_csv(selected_state_file_path)
-            ## get species code name
-            sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$symbol))
-            names(sp_codes_avaliable_by_state) <- "code"
-            ## get species code synomns to help catch old codes
-            more_sp_codes_avaliable_by_state<- as.data.frame(unique(st_plant_data$synonym_symbol))
-            names(more_sp_codes_avaliable_by_state) <- "code"
-            
-            final_sp_list_temp <- unique(rbind(sp_codes_avaliable_by_state, more_sp_codes_avaliable_by_state)) %>%
-              arrange(code)
-            
-            final_sp_list <- rbind(final_sp_list, final_sp_list_temp)
-            
-            state_num = state_num+1
-          }
-          
-          final_sp_list <- unique(final_sp_list) %>% 
-            arrange(code)
-        }
-        
+        ## plant codes (current and old) on the lists of these states. Says so
+        ## if a list is missing or holds another state
+        final_sp_list <- tryCatch(read_state_codes(selected_state), error = function(e) {
+          shinyalert("Species not checked", conditionMessage(e), type = "error", immediate = T)
+          NULL
+        })
+        req(final_sp_list)
         
         ## Check all species added
         sp_query <- paste0("SELECT DISTINCT PK_Species, SpeciesName from Protocol
@@ -643,11 +635,18 @@ server <- function(input, output, session) {
   
   ## Locator update button click
   observeEvent(input$site.update, {
-    ## updating site name to USFS naming convertion based on shapefile
-    shinyalert("Updating...", "Updating site names...", type = "info", immediate = T)
-    source(paste0(app_path, "/Functions/vgs_name_update.R"), local = T)
-    Sys.sleep(1)
-    shinyalert("Done!", "Sites Names Updated!", type = "success", immediate = T)
+    ## looks up the USFS names - does not change any site name (in progress...)
+    looked_up <- tryCatch({
+      source(paste0(app_path, "/Functions/vgs_name_update.R"), local = T)
+      TRUE
+    }, error = function(e) {
+      shinyalert("Nothing to look up", conditionMessage(e), type = "error", immediate = T)
+      FALSE
+    })
+    if (looked_up) {
+      shinyalert("No site names were changed", paste0("The USFS pasture list is open so that you can look up the names. ",
+                 "Change the names of the sites in VGS 5."), type = "info", immediate = T)
+    }
   })
   
   ## clear variables on stop (%in%, not the recycled != it used to be —

@@ -9,7 +9,7 @@ find_event_guid <- paste0("Select DISTINCT quote(PK_Event), ProtocolName from Pr
     INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
     INNER JOIN Site ON Site.PK_Site = Event.FK_Site
     where ProtocolName LIKE'%",term,"%' AND Protocol.Date = '",event_date, "'
-    AND SiteID = '", site_name, "'", "
+    AND Site.PK_Site = ", site_PK, "
     AND EventName = 'Point Ground Cover'")
 
 Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)
@@ -36,6 +36,12 @@ if (ncol(data_import) >= 6) {
   hits_used <- sum(as.numeric(unlist(data_import[c(4:9),5])))
   percent_used <- 0
 }
+
+## a sheet without ground cover: empty totals count as 0, and there is no gc
+## data unless a block below fills it (this used to end in an error)
+if (is.na(hits_used)) hits_used <- 0
+if (is.na(percent_used)) percent_used <- 0
+gc_data <- data.frame()
 
 ## checking that both hits and gc are not both being used
 if ((hits_used > 0 && percent_used > 0)) {

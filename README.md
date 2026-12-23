@@ -10,10 +10,11 @@ This app is specifically set to connect to a local [VGS](https://vgs.arizona.edu
 
 The import engine's sync bookkeeping changed fundamentally. If an import suddenly behaves differently than you remember, this is why — and here is the escape hatch:
 
--   **What changed**: imports used to stamp a hardcoded `SyncKey = 33` (which silently stranded them below the sync watermark — they *never uploaded to the portal*). Now every run mints a fresh key from `SyncTracking`, runs in one transaction, and takes a file backup first. Power Mode no longer writes anything (true dry run). The post-import site merge is scoped to the run's own sites and tombstones its deletes.
--   **If something looks wrong**: the pre-import database backup is at `C:/ProgramData/VGSData/backups/VGS50_preimport_<timestamp>.db` — copy it back over `VGS50.db` (with VGS 5 closed) to undo an import completely.
+-   **What changed**: imports used to stamp a hardcoded `SyncKey = 33` (which put them below the sync watermark). Now every run mints a fresh key from `SyncTracking`, runs in one transaction, and takes a file backup first. Power Mode no longer writes anything (true dry run). The post-import site merge is scoped to the run's own sites and tombstones its deletes.
+-   **When does an import upload?** Not by itself. Imported records are local (`SyncState` 1), and VGS 5 only sends field records with `SyncState` 0 or 4. In VGS 5, move each site from the Local folder to its portal folder and then sync. A visit that was merged into a site that is on the portal already stays local too, and there is no move that sends it. The import names those sites at the end.
+-   **If something looks wrong**: the pre-import database backup is at `C:/ProgramData/VGSData/backups/VGS50_preimport_<timestamp>.db` — put it back with VGSLite 3.1 or later: **Go back to a backup** lists it, with VGS 5 closed. That undoes the import and keeps the change counter right. Copying the file over `VGS50.db` yourself is safe only if VGS 5 has not synced since the import: it also lowers the counter, and VGS 5 then may not send what you enter next.
 -   **To run the OLD app behavior**: `git checkout pre-hardening` (a tag preserving the pre-hardening code, including its bugs). The hardening landed in commit `7b2538b`; `git revert` individual pieces from there if a targeted fix is needed.
--   **Old stranded imports** (done before this fix, stuck at SyncKey 33): repair with [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R) — set `repair_stranded_imports <- TRUE` and source it.
+-   **Old imports with SyncKey 33**: they need the same move to a portal folder. The former repair in [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R) could not make them upload. It is now a report that lists what is still local and changes nothing.
 
 ------------------------------------------------------------------------
 
@@ -21,14 +22,24 @@ The import engine's sync bookkeeping changed fundamentally. If an import suddenl
 
 Every import now runs through a safety seam ([Functions/db_safety.R](Functions/db_safety.R)):
 
--   **Backup first**: a timestamped copy of `VGS50.db` is written to `ProgramData/VGSData/backups` before any write.
+-   **VGS 5 must be closed**: an import does not start while VGS 5 is open.
+-   **Backup first**: a timestamped, checked copy of `VGS50.db` (made with SQLite's own backup) is written to `ProgramData/VGSData/backups` before any write. The newest 10 are kept. Dry runs keep 2 of their own (`VGS50_dryrun_*`), so they never push out a real one.
 -   **One transaction per import**: any error rolls the database back to exactly its pre-import state — no more partial site/protocol trees, and no more "re-run in a clean database" recovery workflow.
--   **Correct sync stamping**: every imported row is stamped with a fresh `SyncKey` minted from `SyncTracking.LastTransaction` (the old hardcoded `SyncKey = 33` silently stranded whole imports below the sync watermark — they never uploaded to the portal). Old stranded imports can be repaired with the opt-in tool in [Functions/locatorSyncState_update.R](Functions/locatorSyncState_update.R).
+-   **Correct sync stamping**: every imported row is stamped with a fresh `SyncKey` one above the highest `LastTransaction` and `CurrentSyncKey` in `SyncTracking`.
+-   **Careful site merge**: site names are not unique in VGS. A new site is merged into an older one only if exactly one older site has the same name in the same pasture, allotment, district and forest folder. Otherwise it stays separate and is listed on screen and in the log (`SITE NOT MERGED`). Two older sites are never merged. A visit that is in VGS twice after the import (same site, date and protocol) is listed too. All different notes are kept, joined with ` | `.
+-   **Double plants**: the same plant twice in one quadrat (for example when two old codes in SpeciesReplace become one new code) is reported in Power Mode and stops a real import.
 -   **Tombstoned deletes**: site merges now write `TombStone` rows so deletions propagate to the server, and every post-import update is scoped to the rows this import created.
 -   **Power Mode = true dry run**: the full import + validation executes, then the whole transaction is rolled back. Nothing is committed; the log and QA/QC workbook capture every error.
 -   **Survey import is gated off** until its answer (`InquiryDatum`) writer exists — it used to insert empty scaffolds.
 
-Smoke tests: `Rscript tests/test-db-safety.R` (14 checks, runs against a throwaway fixture — never the real database).
+Tests (throwaway databases with invented data — never the real database):
+
+    Rscript tests/test-db-safety.R
+    Rscript tests/test-after-import.R
+    Rscript tests/test-checks.R
+    Rscript tests/test-app-import.R
+
+To run the app on a copy of the database, set the environment variable `VGS_DB_PATH` to that file before you start it.
 
 The UI also got a field-archaeology refresh (topo-lined hero, notebook sidebar, terminal-style import log, and a safety-net footer) — fully offline-safe: sweetalert2 is vendored in `www/vendor/` instead of loading from a CDN, which used to silently break every mode toggle on offline/CDN-blocked field laptops. The shrimp button remains, and now wiggles.
 
@@ -50,9 +61,9 @@ The app interface has options to select protocols available for ingest. It has v
 
 -   **Species Count**: *This button queries that VGS database and counts the species at each site to provide an overview of the data that was collected.*
 
--   **Species Check**: *This button brings a pop up that lets the client select a list of states that the sites are located. It then compares the plant codes in the database to USDA plant lists by each state (www/sp_lists_USDA) to check for inconsistencies and data entry errors.*
+-   **Species Check**: *This button brings a pop up that lets the client select a list of states that the sites are located. It then compares the plant codes in the database to USDA plant lists by each state (www/sp_lists_USDA) to check for inconsistencies and data entry errors. The plant lists are not in this repository. The app says so if a list is missing, or if it holds the plants of another state.*
 
--   **Update Site Name**: *This links to a script that looks through all location lat/long coordinates and check them in a USFS enterprise shape file to help predict what folder (Allotment/Pasture) they belong in and rename them according to USFS naming conventions (numeric based off of Region-Forest-Ranger District-Allotment-Pasture-SiteID).*
+-   **Look Up Site Names**: *This opens the USFS pasture list, so that you can look up the USFS name of a site (numeric based off of Region-Forest-Ranger District-Allotment-Pasture-SiteID). It does not change any name. That part was never finished.*
 
 -   **Survey Log Input?**: *This new feature offers survey (qualitative data) import with pre-built surveys. This section is still under development.*
 

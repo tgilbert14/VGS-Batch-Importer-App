@@ -1,6 +1,6 @@
-## in progress...
+## in progress... LOOKS UP the USFS names only, it does not change a site name
 
-## updating site names after in correct folders
+## for updating site names after in correct folders
 ## run this after all sites are placed in correct folders
 library(DBI)
 library(tidyverse)
@@ -9,10 +9,12 @@ library(tidyverse)
 #setwd(dirname(rstudioapi::getActiveDocumentContext()[[2]]))
 #app_path <<- getwd()
 
-## path for VGS database
-db_loc <- "C:/ProgramData/VGSData/VGS50.db"
-## connecting to VGS database
-mydb <- dbConnect(RSQLite::SQLite(), dbname = db_loc)
+## connecting to VGS database (read only) - the app has a connection already
+if (!exists("mydb")) {
+  db_loc <- Sys.getenv("VGS_DB_PATH", "C:/ProgramData/VGSData/VGS50.db")
+  mydb <- dbConnect(RSQLite::SQLite(), dbname = db_loc, flags = RSQLite::SQLITE_RO)
+}
+if (!exists("app_path")) app_path <- getwd()
 
 ## check if there is cloud data (syncState=0) -> need sites in correct
 ## syncable folder ->
@@ -25,12 +27,7 @@ Where SiteClass.SyncState = 0")
 cloud.data<- dbGetQuery(mydb, site_lookup)
 ## if no cloud data, stop app and give alert
 if (nrow(cloud.data) == 0) {
-  shinyalert("No cloud data found!",
-             paste0("Need to download correct folders and put sites into syncable folders first..."),
-  type = "error",
-  immediate = T
-  )
-  Sys.sleep(8)
+  ## (the app shows this message)
   stop("No cloud data: Need to download correct folders and put sites into syncable folders first...")
 }
 ## read in xlsx file with USFS shapefile/naming info

@@ -1,16 +1,20 @@
 ## Queries the db for specific attributes and updates the settings
-## specific to each forest
-
+## specific to each forest. Only touches form groups that THIS import created.
 
 ## Even Group update for USFS R6 - RR
-if (ServerKey == "USFS R6-RR") {
+## (identical(): surveys have no ServerKey)
+if (identical(ServerKey, "USFS R6-RR")) {
   ## expect 5 belts, if more then need to update attributes from EventGroup/Form
+  ## one row per form group, counting only the belts of the frequency and ground
+  ## cover forms - these settings do not fit the line intercept group
   EG.att.query <- paste0("SELECT quote(PK_EventGroup), Count(DISTINCT Transect), SiteID from Protocol
   INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
   INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
   INNER JOIN Site ON Site.PK_Site = Event.FK_Site
   INNER JOIN Sample ON Sample.FK_Event = Event.PK_Event
-  group by siteID, Protocol.Date
+  where EventGroup.SyncKey = ", import_sync_key(), " and EventGroup.SyncState = 1
+  and EventName IN ('Frequency (by quadrat)', 'Point Ground Cover')
+  group by PK_EventGroup
   having Count(DISTINCT Transect) > 5")
   
   EG_att_fromVGS <- dbGetQuery(mydb, EG.att.query)
@@ -101,7 +105,7 @@ if (ServerKey == "USFS R6-RR") {
 </FormAttributes>")
     
     update_EG_att_Q <- paste0("UPDATE EventGroup
-    SET Attributes = '",eventGroup.attributes,"'
+    SET Attributes = '",eventGroup.attributes,"', SyncKey = ", import_sync_key(), "
     WHERE PK_EventGroup = ",EG_att_fromVGS$`quote(PK_EventGroup)`[go_go])
     
     dbExecute(mydb, update_EG_att_Q)

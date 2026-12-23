@@ -111,7 +111,7 @@ INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
 where ProtocolName LIKE '%",term,"%' AND Protocol.Date = '",event_date, "'
-AND SiteID = '", site_name, "'", " AND
+AND Site.PK_Site = ", site_PK, " AND
 EventName = 'Frequency (by quadrat)'")
     
     Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)

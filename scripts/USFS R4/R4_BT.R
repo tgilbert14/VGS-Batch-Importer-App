@@ -13,7 +13,7 @@ INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
 where ProtocolName LIKE '%", term, "%' AND Protocol.Date = '", event_date, "'
-AND SiteID = '", site_name, "'", " AND
+AND Site.PK_Site = ", site_PK, " AND
 EventName = 'Point Intercept'")
   
   Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)
@@ -284,7 +284,7 @@ INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
 where ProtocolName LIKE '%", term, "%' AND Protocol.Date = '", event_date, "'
-AND SiteID = '", site_name, "'", " AND
+AND Site.PK_Site = ", site_PK, " AND
 EventName = 'Frequency (by quadrat)'")
     
     Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)
@@ -373,7 +373,7 @@ EventName = 'Frequency (by quadrat)'")
     INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
     INNER JOIN Site ON Site.PK_Site = Event.FK_Site
     where ProtocolName LIKE'%", term, "%' AND Protocol.Date = '", event_date, "'
-    AND SiteID = '", site_name, "'", "
+    AND Site.PK_Site = ", site_PK, "
     AND EventName = 'Point Ground Cover'")
   
   Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)
@@ -382,11 +382,24 @@ EventName = 'Frequency (by quadrat)'")
   ## if no gc data
   if (length(hi2) == 0) {
     print(paste0("No GC data for file ", batch_file))
-    ## update event notes to remark no gc data for this event
-    update_event_notes <- paste0("Update Protocol
-               Set Notes = 'No Ground Cover data for this event'
-               Where PK_Protocol=", checked_PK_Event)
-    dbExecute(mydb, update_event_notes)
+    ## add to the PROTOCOL notes that this belt has no gc data (each belt has
+    ## its own tab). The old query matched PK_Protocol against the EVENT GUID,
+    ## so the note was never written.
+    find_protocol_pk <- paste0("Select DISTINCT quote(PK_Protocol) as PK, Protocol.Notes from Protocol
+    INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
+    INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
+    Where Event.PK_Event = ", checked_PK_Event)
+    proto.row <- dbGetQuery(mydb, find_protocol_pk)
+    if (nrow(proto.row) > 0) {
+      new.e.notes <- paste0("No Ground Cover data for Belt #", belt_num, ".")
+      if (!is.na(proto.row$Notes[1]) && nzchar(proto.row$Notes[1])) {
+        new.e.notes <- paste0(proto.row$Notes[1], " - ", new.e.notes)
+      }
+      update_event_notes <- paste0("Update Protocol
+               Set Notes = '", sql_escape(new.e.notes), "'
+               Where PK_Protocol=", proto.row$PK[1])
+      dbExecute(mydb, update_event_notes)
+    }
   }
   
   ## setting variables -->

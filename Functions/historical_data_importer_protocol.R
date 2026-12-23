@@ -15,6 +15,10 @@ read_import_data <<- function(Protocol, ServerKey, Protocol_2 = "NULL") {
   ## saving serverKey to global environment
   #ServerKey<<- ServerKey
   
+  ## read SpeciesReplace.xlsx again for every import - the LPI step keeps it in
+  ## the global environment, so changes to the file used to be missed
+  suppressWarnings(rm(list = "sp_replace_file", envir = .GlobalEnv))
+
   ## get species list from database
   vgs_species_list_q <- "SELECT PK_Species from Species where List = ?list"
   q <- sqlInterpolate(mydb, vgs_species_list_q, list = "NRCS")
@@ -263,14 +267,17 @@ batch_import <<- function(historical_raw_data) {
     ))
     
     ## finding meta data ->
+    ## (the files in scripts/ run in the global environment, NOT local = T:
+    ## create_site() needs the folder names they find, and the belt tabs need
+    ## the ground cover values and belt count of the tabs before)
     if (ServerKey == "USFS R6-RR") {
-      source("scripts/USFS R6/R6_RR_site_info.R", local = T)
+      source("scripts/USFS R6/R6_RR_site_info.R")
     }
     if (ServerKey == "USFS R4-BT") {
-      source("scripts/USFS R4/R4_BT_site_info.R", local = T)
+      source("scripts/USFS R4/R4_BT_site_info.R")
     }
     if (ServerKey == "NRCS AZ") {
-      source("scripts/NRCS AZ/NRCS_AZ_site_info.R", local = T)
+      source("scripts/NRCS AZ/NRCS_AZ_site_info.R")
     }
     
     ## variable manipulation ---->
@@ -325,11 +332,11 @@ batch_import <<- function(historical_raw_data) {
       
       ## inserting freq data
       if (grepl("Belt",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_freq.R", local = T)
+        base::source("scripts/USFS R6/R6_RR_freq.R")
       }
       ## looking for specific LI tab
       if (grepl("LineIntercept",active_sheets[x], ignore.case = TRUE)) {
-        base::source("scripts/USFS R6/R6_RR_lineIntercept.R", local = T)
+        base::source("scripts/USFS R6/R6_RR_lineIntercept.R")
       }
       
     }
@@ -337,13 +344,13 @@ batch_import <<- function(historical_raw_data) {
     ## BTNF key
     if (ServerKey == "USFS R4-BT") {
       ## insert freq and ground cover
-      base::source("scripts/USFS R4/R4_BT.R", local = T)
+      base::source("scripts/USFS R4/R4_BT.R")
     }
     
     ## NRCS AZ
     if (ServerKey == "NRCS AZ") {
       ## not done yet...
-      base::source("scripts/NRCS AZ/NRCS_AZ.R", local = T)
+      base::source("scripts/NRCS AZ/NRCS_AZ.R")
     }
     
     print(paste0("Finished ", active_sheets[x]))
@@ -477,7 +484,10 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   # site_PK<- site_pk$`quote(PK_Site)`
   
   ## query VGS db to see folders that are there already
-  siteClassCheck <- paste0("Select quote(PK_SiteClass), quote(CK_ParentClass), ClassName from SiteClass")
+  ## (without portal folders, SyncState 0 and 4: a new site is local, and is
+  ## moved to its portal folder in VGS 5)
+  siteClassCheck <- paste0("Select quote(PK_SiteClass), quote(CK_ParentClass), ClassName from SiteClass
+                           where SyncState NOT IN (0, 4)")
   
   folder_check <- dbGetQuery(mydb, siteClassCheck)
   
@@ -558,9 +568,12 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   ## if blank
   if (to_create_forest == FALSE) {
     forest <- "Unknown Forest"
-    ## update messages for function
-    print(paste0("Creating Unknown Forest Folder"))
-    create_schema(ClassName = paste0("'", forest, "'"), CK_ParentClass = parent, SitePK = "NULL")
+    ## only create if does not exist (a second one stopped the import)
+    if (!(forest %in% folder_check$ClassName)) {
+      ## update messages for function
+      print(paste0("Creating Unknown Forest Folder"))
+      create_schema(ClassName = paste0("'", forest, "'"), CK_ParentClass = parent, SitePK = "NULL")
+    }
   }
   ## END OF FOREST -------------------------------------------------------------
   
@@ -569,7 +582,10 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   
   ## filter to parent
   check_forest <- folder_check %>%
-    filter(ClassName == paste0(forest))
+    filter(ClassName == paste0(forest)) %>%
+    ## more folders with this name: use the one in the "local" folder, else the first
+    arrange(`quote(CK_ParentClass)` != "X'11111111111111111111111111111111'") %>%
+    slice(1)
   ## assign parent to current folder
   parent <- check_forest$`quote(PK_SiteClass)`
   
@@ -1323,7 +1339,7 @@ create_site <<- function(SiteID, Notes, ProtocolName, ProtocolName_2, Event_Date
   ## specific to R6 RR on first page ->
   if (ServerKey == "USFS R6-RR") {
     ## GC insert for RR
-    source("scripts/USFS R6/R6_RR_gc.R", local = T)
+    source("scripts/USFS R6/R6_RR_gc.R")
   }
 }
 ## end of create site function -------------------------------------------------
@@ -1362,6 +1378,9 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
     
     ## data validation check function
     data_quality_data_frame(data)
+    
+    ## codes as they are in the sheet, for the double plant check below
+    sheet_codes <- data[[1]]
     
     ## Species replace file if box checked
     if (input$qaqc == TRUE) {
@@ -1411,6 +1430,23 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
     
     ## last column is a summary column (for most)
     sample_data <- data[5:(ncol(data) - 1)]
+    
+    ## same plant twice in one quadrat? (its frequency would be too high)
+    filled <- which(!is.na(as.matrix(sample_data)), arr.ind = TRUE)
+    double_plants <- find_double_plants(
+      codes = data[[1]][filled[, 1]], old_codes = sheet_codes[filled[, 1]],
+      places = filled[, 2], qualifiers = data[[2]][filled[, 1]])
+    if (length(double_plants) > 0) {
+      double_plants <- paste0(double_plants, " for NF belt#", Transect, " - ", file_on)
+      for (double_plant in double_plants) print(double_plant)
+      ## stop app if not in Power Mode ->
+      if (power_mode == FALSE) {
+        shinyalert("Species entered twice!", paste(double_plants, collapse = "\n"),
+                   type = "error", immediate = T)
+        Sys.sleep(15)
+        stop(paste(double_plants, collapse = "; "))
+      }
+    }
     
     d <- 1
     while (d < nrow(data) + 1) {
@@ -1731,6 +1767,9 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
     ## data validation check function
     data_quality_data_frame(data)
     
+    ## codes as they are in the sheet, for the double plant check below
+    sheet_codes <- data$Species
+    
     ## Species replace file if box checked
     if (input$qaqc == TRUE) {
       
@@ -1771,6 +1810,26 @@ insert_data <<- function(data, FK_Event, method, FK_Species, Transect = "NULL", 
       ## end of is/else...
     }
     ## End of qaqc species replace file
+    
+    ## did the replace list turn two codes at one point into the same plant?
+    ## (a plant that the sheet itself has in two layers is left alone)
+    replaced <- toupper(data$Species) != toupper(sheet_codes)
+    point <- paste0(data$Transect, "-", data$Sample)
+    touched <- paste(point, toupper(data$Species)) %in% paste(point, toupper(data$Species))[which(replaced)]
+    double_plants <- find_double_plants(
+      codes = data$Species[touched], old_codes = sheet_codes[touched],
+      places = point[touched], unit = "point (line-point)")
+    if (length(double_plants) > 0) {
+      double_plants <- paste0(double_plants, " for LPI - ", file_on)
+      for (double_plant in double_plants) print(double_plant)
+      ## stop app if not in Power Mode ->
+      if (power_mode == FALSE) {
+        shinyalert("Species entered twice!", paste(double_plants, collapse = "\n"),
+                   type = "error", immediate = T)
+        Sys.sleep(15)
+        stop(paste(double_plants, collapse = "; "))
+      }
+    }
     
     ## filter to not check for gc - species only (GC are char 13)
     ## validate EVERY code against the union of the NRCS + GC lists —
@@ -1888,7 +1947,7 @@ INNER JOIN EventGroup ON EventGroup.FK_Protocol = Protocol.PK_Protocol
 INNER JOIN Event ON Event.FK_EventGroup = EventGroup.PK_EventGroup
 INNER JOIN Site ON Site.PK_Site = Event.FK_Site
 where ProtocolName LIKE '%",term,"%' AND Protocol.Date = '",event_date, "'
-AND SiteID = '", site_name, "'", " AND
+AND Site.PK_Site = ", site_PK, " AND
 EventName = '",eventName,"'")
       
       Event_guid_info <- DBI::dbGetQuery(mydb, find_event_guid)
